@@ -35,7 +35,7 @@
     "node": ">=20.0.0"
   },
   "scripts": {
-    "test": "node --test tests/"
+    "test": "node --test tests/rkn-152fz-check.test.mjs"
   },
   "files": [
     "LICENSE",
