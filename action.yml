@@ -1,0 +1,44 @@
+name: '152-ФЗ Техническая проверка сайта (rkn-152fz-check)'
+description: 'Быстрая проверка HTML и URL на зарубежные трекеры, шрифты, капчи, чекбоксы согласия, Политику ПДн и уведомление о cookie по 152-ФЗ.'
+branding:
+  icon: 'shield'
+  color: 'green'
+inputs:
+  url:
+    description: 'Публичный HTTP/HTTPS адрес сайта (можно несколько через перевод строки).'
+    required: false
+    default: ''
+  file:
+    description: 'Локальный HTML-файл или каталог сборки (например, dist/index.html или dist/).'
+    required: false
+    default: ''
+  fail-on:
+    description: 'Минимальный уровень риска для падения шага CI: critical, high, medium, low или none.'
+    required: false
+    default: 'high'
+  format:
+    description: 'Формат отчёта: text, json или markdown.'
+    required: false
+    default: 'markdown'
+  report-file:
+    description: 'Необязательный путь для сохранения отчёта.'
+    required: false
+    default: ''
+  timeout-ms:
+    description: 'Таймаут HTTP-запроса в миллисекундах.'
+    required: false
+    default: '15000'
+  allow-private:
+    description: 'Установите "true" для проверки локальных стендов (localhost/приватные IP).'
+    required: false
+    default: 'false'
+outputs:
+  findings-count:
+    description: 'Общее количество найденных технических признаков риска.'
+  critical-count:
+    description: 'Количество критичных признаков.'
+  passed:
+    description: '"true", если порог fail-on не превышен, иначе "false".'
+runs:
+  using: 'node20'
+  main: 'src/action-runner.mjs'

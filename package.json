@@ -1,0 +1,47 @@
+{
+  "name": "rkn-152fz-check",
+  "version": "1.0.0",
+  "description": "Быстрая CLI-проверка и GitHub Action для технического самоаудита сайта по 152-ФЗ (420-ФЗ / ст. 13.11 КоАП РФ) без внешних зависимостей.",
+  "type": "module",
+  "license": "MIT",
+  "homepage": "https://audit152fz.ru/",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/limbslayer5/rkn-152fz-check.git"
+  },
+  "bugs": {
+    "url": "https://github.com/limbslayer5/rkn-152fz-check/issues"
+  },
+  "keywords": [
+    "152-fz",
+    "152-фз",
+    "420-fz",
+    "rkn",
+    "roskomnadzor",
+    "privacy",
+    "compliance",
+    "cli",
+    "github-action"
+  ],
+  "bin": {
+    "rkn-152fz-check": "./bin/rkn-152fz-check.mjs"
+  },
+  "exports": {
+    ".": "./src/scanner.mjs",
+    "./rules": "./src/rules.mjs",
+    "./report": "./src/report.mjs"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  },
+  "scripts": {
+    "test": "node --test tests/"
+  },
+  "files": [
+    "LICENSE",
+    "README.md",
+    "action.yml",
+    "bin/",
+    "src/"
+  ]
+}
