@@ -4,6 +4,8 @@
 
 Работает на чистом Node.js 20+ без внешних пакетов. Можно запускать локально по папке сборки (`dist/`, `build/`, `.html`) или по живому адресу сайта.
 
+Проверить живой домен в браузере за 5 секунд без установки CLI можно на [audit152fz.ru](https://audit152fz.ru/).
+
 ## Что проверяет утилита
 
 - Зарубежные подключения в `<script>`, `<link>`, `<iframe>`, `<img>`, `<style> url()` и встроенных скриптах: Google Analytics / Tag Manager, Google Fonts / Typekit / Bunny Fonts, reCAPTCHA / Turnstile / hCaptcha, YouTube / Vimeo, Google Ads, Meta Pixel, Hotjar, Clarity и зарубежные виджеты.
