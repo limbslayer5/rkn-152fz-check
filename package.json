@@ -1,6 +1,6 @@
 {
   "name": "rkn-152fz-check",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Быстрая CLI-проверка и GitHub Action для технического самоаудита сайта по 152-ФЗ (420-ФЗ / ст. 13.11 КоАП РФ) без внешних зависимостей.",
   "type": "module",
   "license": "MIT",

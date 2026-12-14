@@ -1,7 +1,7 @@
-// Справочник технических признаков риска по 152-ФЗ и ст. 13.11 КоАП РФ (с учётом 420-ФЗ от 30.11.2024).
+// Справочник технических признаков риска по 152-ФЗ, 156-ФЗ, 23-ФЗ и ст. 13.11 КоАП РФ (с учётом 420-ФЗ от 30.11.2024).
 
 export const DISCLAIMER =
-  'Инструмент фиксирует технические признаки риска в публичном HTML для проверки разработчиком и юристом и не заменяет юридическое заключение или официальную проверку Роскомнадзора.';
+  'Инструмент фиксирует технические признаки риска в публичном HTML/CSS/JS для проверки разработчиком и юристом и не заменяет юридическое заключение или официальную проверку Роскомнадзора.';
 
 export const SEVERITY_RANK = { critical: 4, high: 3, medium: 2, low: 1 };
 
@@ -58,6 +58,52 @@ export const FOREIGN_SERVICES = [
     fix: 'Перенесите видео на VK Видео / RuTube или замените iframe на локальную картинку-превью с загрузкой по клику.',
   },
   {
+    id: 'foreign-maps',
+    category: 'maps',
+    service: 'Google Maps Embed / API',
+    severity: 'high',
+    hosts: ['maps.googleapis.com', 'maps.gstatic.com'],
+    urlPatterns: [/(?:^|\.)google\.com\/maps\/embed\b/i, /(?:^|\.)maps\.google\.com\b/i],
+    article: '152-ФЗ ст. 12, ч. 5 ст. 18 · КоАП РФ ч. 1 ст. 13.11',
+    details: 'Карта Google Maps отправляет IP-адрес и параметры устройства посетителя на зарубежные серверы Google.',
+    fix: 'Замените Google Maps на Яндекс Карты (Конструктор карт / JS API в РФ) или 2ГИС.',
+  },
+  {
+    id: 'foreign-form',
+    category: 'form',
+    service: 'Google Forms / Formspree / зарубежный обработчик форм',
+    severity: 'critical',
+    hosts: [
+      'formspree.io', 'forms.gle', 'typeform.com', 'tally.so',
+      'jotform.com', 'wufoo.com', 'formstack.com', 'hsforms.com',
+      'list-manage.com', 'mailchimp.com', 'getresponse.com', 'airtable.com',
+    ],
+    urlPatterns: [/(?:^|\.)docs\.google\.com\/forms\b/i],
+    article: '152-ФЗ ч. 5 ст. 18 (23-ФЗ локализация), ст. 12 · КоАП РФ ч. 1 / ч. 8 ст. 13.11',
+    details: 'Форма передаёт персональные данные напрямую на зарубежный сервис сбора заявок.',
+    fix: 'Перенесите приём заявок на собственный сервер в РФ, Яндекс Формы или российскую CRM (Битрикс24 / amoCRM РФ).',
+  },
+  {
+    id: 'foreign-cdn',
+    category: 'cdn',
+    service: 'Зарубежный CDN (cdnjs / jsDelivr / unpkg / jQuery / FontAwesome)',
+    severity: 'high',
+    hosts: ['cdnjs.cloudflare.com', 'cdn.jsdelivr.net', 'unpkg.com', 'code.jquery.com', 'kit.fontawesome.com'],
+    article: '152-ФЗ ст. 12, ч. 5 ст. 18 · КоАП РФ ч. 1 ст. 13.11',
+    details: 'Подключение JS/CSS/иконок с зарубежного CDN отправляет IP-адрес и заголовки браузера на иностранные серверы.',
+    fix: 'Скачайте используемые библиотеки локально на свой хостинг в РФ и подключайте их со своего домена.',
+  },
+  {
+    id: 'foreign-wp-leak',
+    category: 'cms-leak',
+    service: 'Утечка WordPress / Automattic (Gravatar / Jetpack / s.w.org)',
+    severity: 'high',
+    hosts: ['stats.wp.com', 's.w.org', 'gravatar.com', 'i0.wp.com', 'i1.wp.com', 'i2.wp.com'],
+    article: '152-ФЗ ст. 12, ч. 5 ст. 18 · КоАП РФ ч. 1 ст. 13.11',
+    details: 'Стандартные компоненты WordPress/Jetpack обращаются к зарубежным серверам Automattic.',
+    fix: 'Отключите wp-emoji (s.w.org), Gravatar и Jetpack CDN/Stats в functions.php и храните медиафайлы в РФ.',
+  },
+  {
     id: 'foreign-ads-google',
     category: 'ads',
     service: 'Google Ads / DoubleClick',
@@ -81,28 +127,53 @@ export const FOREIGN_SERVICES = [
   {
     id: 'foreign-session-replay',
     category: 'analytics',
-    service: 'Hotjar / Microsoft Clarity / Cloudflare Web Analytics',
+    service: 'Hotjar / Microsoft Clarity',
     severity: 'critical',
-    hosts: ['hotjar.com', 'hotjar.io', 'clarity.ms', 'cloudflareinsights.com'],
+    hosts: ['hotjar.com', 'hotjar.io', 'clarity.ms'],
     article: '152-ФЗ ст. 12, ч. 5 ст. 18 · КоАП РФ ч. 1 / ч. 8 ст. 13.11',
-    details: 'Зарубежный скрипт записи сессий или телеметрии обращается к иностранным серверам.',
+    details: 'Зарубежный скрипт записи сессий обращается к иностранным серверам.',
     fix: 'Удалите зарубежный трекер и оставьте российскую аналитику с указанием в Политике ПДн.',
+  },
+  {
+    id: 'foreign-cloudflare-analytics',
+    category: 'analytics',
+    service: 'Cloudflare Web Analytics',
+    severity: 'high',
+    hosts: ['cloudflareinsights.com'],
+    article: '152-ФЗ ст. 12 · КоАП РФ ч. 1 ст. 13.11',
+    details: 'Скрипт Cloudflare Web Analytics отправляет телеметрию визита на зарубежные серверы Cloudflare.',
+    fix: 'Отключите Cloudflare Web Analytics в панели Cloudflare и удалите beacon.min.js.',
+  },
+  {
+    id: 'foreign-telemetry',
+    category: 'telemetry',
+    service: 'Sentry / Firebase (зарубежная телеметрия / БД)',
+    severity: 'high',
+    hosts: ['sentry.io', 'firebaseio.com', 'firebasedatabase.app', 'firebaseapp.com'],
+    article: '152-ФЗ ст. 12, ч. 5 ст. 18 · КоАП РФ ч. 1 / ч. 8 ст. 13.11',
+    details: 'Клиентский код отправляет ошибки или данные сессии на зарубежные серверы Sentry или Firebase.',
+    fix: 'Перенесите мониторинг ошибок на self-hosted сервер в РФ и базу данных в российский ЦОД.',
   },
   {
     id: 'foreign-crm-widget',
     category: 'widget',
-    service: 'Зарубежный чат, форма или аналитический виджет',
+    service: 'Зарубежный чат, виджет или аналитика (Elfsight / Calendly / Zendesk / LiveChat / Intercom)',
     severity: 'high',
     hosts: [
+      'elfsight.com', 'calendly.com', 'zendesk.com', 'zdassets.com', 'livechatinc.com',
       'amplitude.com', 'mixpanel.com', 'segment.io', 'segment.com',
       'intercom.io', 'crisp.chat', 'tawk.to', 'hs-scripts.com',
       'analytics.tiktok.com', 'snap.licdn.com', 'px.ads.linkedin.com',
-      'typeform.com', 'tally.so',
     ],
     article: '152-ФЗ ст. 12, ч. 5 ст. 18 · КоАП РФ ч. 1 / ч. 8 ст. 13.11',
-    details: 'Обнаружено подключение зарубежного виджета чата, формы или продуктовой аналитики.',
+    details: 'Обнаружено подключение зарубежного виджета чата, онлайн-записи или продуктовой аналитики.',
     fix: 'Отключите зарубежный виджет либо замените его российским решением с серверами в РФ.',
   },
+];
+
+const FOREIGN_FORM_ACTION_HOSTS = [
+  'amazonaws.com', 'herokuapp.com', 'netlify.app', 'vercel.app', 'workers.dev',
+  'appspot.com', 'web.app', 'azurewebsites.net', 'squarespace.com', 'wixsite.com', 'webflow.io',
 ];
 
 export function matchForeignService(rawUrl) {
@@ -126,12 +197,53 @@ export function matchForeignService(rawUrl) {
   return null;
 }
 
+export function matchForeignFormAction(rawAction, baseUrl = null) {
+  let resolved = rawAction;
+  if (baseUrl) {
+    try { resolved = new URL(rawAction, baseUrl).href; } catch { return null; }
+  }
+  const matched = matchForeignService(resolved);
+  if (matched) return matched;
+  let parsed;
+  try {
+    parsed = new URL(resolved);
+  } catch {
+    return null;
+  }
+  if (!['http:', 'https:'].includes(parsed.protocol)) return null;
+  if (baseUrl) {
+    try {
+      if (parsed.origin === new URL(baseUrl).origin) return null;
+    } catch { /* ignore */ }
+  }
+  const host = parsed.hostname.toLowerCase();
+  if (FOREIGN_FORM_ACTION_HOSTS.some(domain => host === domain || host.endsWith('.' + domain))) {
+    return {
+      id: 'foreign-form',
+      category: 'form',
+      service: 'Внешний зарубежный обработчик формы (form[action])',
+      severity: 'critical',
+      host,
+      cleanUrl: parsed.origin + parsed.pathname,
+      article: '152-ФЗ ч. 5 ст. 18 (23-ФЗ локализация), ст. 12 · КоАП РФ ч. 1 / ч. 8 ст. 13.11',
+      details: 'Форма отправляет данные напрямую на зарубежный облачный обработчик.',
+      fix: 'Перенесите приёмщик формы на российский сервер/хостинг в РФ.',
+    };
+  }
+  return null;
+}
+
 export const PATTERNS = {
   policyText: /(политик[\p{L}]*[^.!?\n]{0,40}(персональн|конфиденц|пдн)|обработк[\p{L}]*\s+персональн|персональных\s+данных|конфиденциальност|privacy\s*policy|personal\s*data)/iu,
-  policyHref: /(privacy|policy|politika|konfid|personal[-_]?data|pdn|soglas|obrabotk)/i,
+  policyHref: /(privacy|policy|politika|konfid|personal[-_]?data|obrabotk[-_]?pdn|obrabotk[-_]?personal|(?<!consent[-_])(?<!soglasie[-_])\bpdn\b)/i,
+  nonPolicyHref: /(polzovatelsk|user[-_]?agreement|terms[-_]?of|oferta|public[-_]?offer|consent[-_]?pdn|soglasie[-_]?pdn)/i,
+  nonPolicyText: /^(?:пользовательское\s+соглашение|публичная\s+оферта|оферта|условия\s+использования|согласие\s+на\s+обработку(?:\s+персональных\s+данных|\s+пдн)?)$/iu,
   consentText: /(соглас|даю\s+соглас|подтверждаю|ознакомлен|персональн|152[\s-]?фз|политик|конфиденц|обработк|consent|privacy|policy|agree)/iu,
-  searchHint: /(^|[\s_-])(search|query|find|поиск|искать|найти)([\s_-]|$)|^[qs]$/iu,
-  pdnHint: /(email|e-mail|mail|почт|tel|phone|телефон|моб|name|имя|фио|фамил|contact|контакт|client|клиент|заявк|сообщ|коммент|вопрос|обратн|звон|город|компан|инн|организац|сайт|url)/iu,
+  bundledConsent: /(?:оферт|пользовательск[\p{L}]*\s+соглашени|услови[\p{L}]*\s+(?:использовани|сервис|оферт|договор)|правил[\p{L}]*\s+(?:сайта|сервиса|продаж)|реклам[\p{L}]*|маркетинг[\p{L}]*|рассылк[\p{L}]*|новостн[\p{L}]*\s+рассыл|terms\s+of\s+(?:use|service))/iu,
+  bundledConsentHref: /(polzovatelsk|user[-_]?agreement|terms|oferta|offer|ads|reklama|marketing)/i,
+  bundledNegation: /(?:не\s+(?:является|распространяется|даёт|включает)[^.!?\n]{0,40}(?:реклам|рассылк|оферт)|без\s+(?:реклам|рассыл))/iu,
+  searchHint: /(^|[\s_-])(search|query|find|поиск|искать|найти|promo|coupon|промокод|купон|qty|quantity|count|sum|amount|price|calc|калькулятор|filter|sort|captcha)([\s_-]|$)|^[qs]$/iu,
+  pdnHint: /(email|e-mail|mail|почт|tel|phone|телефон|моб|name|имя|фио|фамил|contact|контакт|client|клиент|заявк|сообщ|коммент|вопрос|обратн|звон|город|компан|инн|организац|сайт|url|telegram|whatsapp)/iu,
   cookieNotice: /(файл[\p{L}]*\s+cookie|cookie-файл|куки-файл|использу[\p{L}]*[^.!?\n]{0,35}(cookie|куки)|не\s+использу[\p{L}]*[^.!?\n]{0,40}(cookie|куки)|метрическ[\p{L}]*\s+(программ|сервис|данных)|продолжая\s+(использовать|пользоваться|работу)[^.!?\n]{0,60}(cookie|куки)|соглас[\p{L}]*[^.!?\n]{0,50}(cookie|куки)|принять\s+(cookie|куки)|настройки\s+(cookie|куки))/iu,
 };
 

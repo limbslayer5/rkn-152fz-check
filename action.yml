@@ -17,11 +17,11 @@ inputs:
     required: false
     default: 'high'
   format:
-    description: 'Формат отчёта: text, json или markdown.'
+    description: 'Формат отчёта: text, json, markdown (md или summary), sarif или html.'
     required: false
     default: 'markdown'
   report-file:
-    description: 'Необязательный путь для сохранения отчёта.'
+    description: 'Необязательный путь для сохранения отчёта, например report.html.'
     required: false
     default: ''
   timeout-ms:
@@ -32,6 +32,10 @@ inputs:
     description: 'Установите "true" для проверки локальных стендов (localhost/приватные IP).'
     required: false
     default: 'false'
+  white-label:
+    description: 'Установите "true", чтобы убрать рекламу и ссылки на сервис из отчёта и сводки GitHub Actions.'
+    required: false
+    default: 'false'
 outputs:
   findings-count:
     description: 'Общее количество найденных технических признаков риска.'
@@ -39,6 +43,8 @@ outputs:
     description: 'Количество критичных признаков.'
   passed:
     description: '"true", если порог fail-on не превышен, иначе "false".'
+  report-path:
+    description: 'Путь к сохранённому отчёту, если указан report-file.'
 runs:
   using: 'node20'
   main: 'src/action-runner.mjs'
