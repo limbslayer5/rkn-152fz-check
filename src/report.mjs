@@ -1,3 +1,4 @@
+import { appendSuggestions } from './fixes.mjs';
 import { readFileSync } from 'node:fs';
 import { DISCLAIMER, FOREIGN_SERVICES, shouldFail } from './rules.mjs';
 import {
@@ -7,6 +8,11 @@ import {
 export { normalizeArtifactUri };
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
+// Derive the publisher from package metadata, including in downstream forks.
+const publisher = new URL(pkg.repository.url).pathname.split('/')[1];
+export function redactPublisher(output) {
+  return publisher ? output.replace(new RegExp(publisher.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'gi'), '[…]') : output;
+}
 export const TOOL_VERSION = pkg.version || '1.0.1';
 export const SITE_URL = 'https://audit152fz.ru/';
 export const BOT_HANDLE = '@audit152fz_ru_bot';
@@ -29,13 +35,13 @@ export function summarizeResults(results) {
   return s;
 }
 
-export function formatText(results, { whiteLabel = false } = {}) {
+export function formatText(results, { whiteLabel = false, suggestFixes = false } = {}) {
   const s = summarizeResults(results);
   const lines = [
     `${whiteLabel ? 'Проверка по 152-ФЗ' : `rkn-152fz-check v${TOOL_VERSION}`} — проверено целей: ${s.targets}, найдено признаков риска: ${s.total} (critical: ${s.critical}, high: ${s.high}, medium: ${s.medium}, low: ${s.low})`,
   ];
   for (const r of results) {
-    lines.push('', `Цель: ${r.target} (уровень: ${r.riskLevel}, признаков: ${r.total})`);
+    lines.push('', `Цель: ${whiteLabel ? targetLabel(r.target) : r.target} (уровень: ${r.riskLevel}, признаков: ${r.total})`);
     if (!r.findings.length) {
       lines.push('  OK — в статическом коде явных технических признаков риска 152-ФЗ не найдено.');
       continue;
@@ -48,6 +54,8 @@ export function formatText(results, { whiteLabel = false } = {}) {
     }
   }
   lines.push('', `Примечание: ${DISCLAIMER}`);
+  if (suggestFixes) appendSuggestions(lines, results);
+  if (suggestFixes && !whiteLabel && s.total) lines.push('', 'Полный пакет правок за 48 часов включает повторную проверку.');
   if (!whiteLabel) {
     lines.push(
       `Полная браузерная проверка (включая динамические сетевые запросы JS) и готовые патчи: ${SITE_URL}`,
@@ -57,7 +65,7 @@ export function formatText(results, { whiteLabel = false } = {}) {
   return lines.join('\n');
 }
 
-export function formatMarkdown(results, { whiteLabel = false } = {}) {
+export function formatMarkdown(results, { whiteLabel = false, suggestFixes = false } = {}) {
   const s = summarizeResults(results);
   const lines = [
     whiteLabel ? '## Сводка проверки 152-ФЗ' : `## Сводка проверки 152-ФЗ (\`rkn-152fz-check\` v${TOOL_VERSION})`,
@@ -80,8 +88,9 @@ export function formatMarkdown(results, { whiteLabel = false } = {}) {
     lines.push('');
   }
   lines.push(`> ${DISCLAIMER}`);
+  if (suggestFixes) appendSuggestions(lines, results, true);
   if (!whiteLabel && s.total > 0) {
-    lines.push('', `> **${OFFER}.** [${TRIAL}](${PRICING}). ${CREDIT} Напишите в [${BOT_HANDLE}](${CHAT}). Всё обсудим в переписке.`);
+    lines.push('', `> **${OFFER}.** [${TRIAL}](${PRICING}). ${CREDIT} В пакет входит повторная проверка. Напишите в [${BOT_HANDLE}](${CHAT}). Всё обсудим в переписке.`);
   }
   return lines.join('\n');
 }
@@ -98,18 +107,28 @@ function findingCard(f) {
 </article>`;
 }
 
-export function formatHtml(results, { whiteLabel = false } = {}) {
+export function formatHtml(results, options = {}) {
+  const whiteLabel = options.whiteLabel || options.brandName;
   const summary = summarizeResults(results);
-  return reportDocument(results, summary, LEVELS, findingCard, {
+  const document = reportDocument(results, summary, LEVELS, findingCard, {
+    client: 'Клиент', print: 'Печать / Сохранить в PDF', start: 'Начните отсюда',
+    triage: 'Сначала разберите критические замечания. Проверьте общие шаблоны, затем повторите проверку всех затронутых страниц.',
+    partial: 'Часть страниц недоступна. Повторите их проверку, прежде чем делать выводы обо всём сайте.',
+    truncated: 'Достигнут лимит страниц. В отчёт вошла только проверенная часть списка.',
+    patterns: 'Риски по шаблонам страниц', path: 'Шаблон пути', pages: 'Страниц', total: 'Всего',
+    grouping: 'Шаблоны определены по адресам страниц. Числовые идентификаторы и UUID сгруппированы.',
+    targets: 'Страницы и файлы', page: 'Адрес', copy: 'Скопировать исправленный пример', copied: 'Скопировано',
+    manual: 'Текст выделен. Нажмите Ctrl+C или ⌘C.',
     lang: 'ru', title: 'Проверка сайта по 152-ФЗ', subtitle: 'Технический отчёт · HTML, CSS и JavaScript',
     totals: `Проверено страниц и файлов: ${summary.targets} · Признаков риска: ${summary.total}`,
     empty: 'Нет файлов или страниц для проверки.',
     clean: 'В статическом коде признаков риска не обнаружено.',
     scope: DISCLAIMER,
     offer: !whiteLabel && summary.total > 0
-      ? `<aside><h2>${OFFER}</h2><p><a href="${PRICING}">${TRIAL}</a>. ${CREDIT}</p><p>Напишите в <a href="${CHAT}">${BOT_HANDLE}</a>. Всё обсудим в переписке.</p></aside>`
+      ? `<aside><h2>${OFFER}</h2><p><a href="${PRICING}">${TRIAL}</a>. ${CREDIT} В пакет входит повторная проверка.</p><p>Напишите в <a href="${CHAT}">${BOT_HANDLE}</a>. Всё обсудим в переписке.</p></aside>`
       : '',
-  });
+  }, options);
+  return whiteLabel ? redactPublisher(document) : document;
 }
 
 function sarifLevel(severity) {
@@ -149,11 +168,12 @@ const LOADERS = {
   'foreign-session-replay': 'static.hotjar.com/c/hotjar.js',
 };
 
-export function formatPrComment(results, { whiteLabel = false, failOn, baseDir } = {}) {
+export function formatPrComment(results, { whiteLabel = false, failOn, baseDir, suggestFixes = false, errors = [] } = {}) {
   const top = topFindings(results, Object.keys(LEVELS), baseDir);
   const summary = summarizeResults(results);
+  if (!summary.targets && errors.length) return '## Проверка не завершена';
   if (!summary.targets) return '## Проверка 152-ФЗ · `⚪ НЕТ ФАЙЛОВ И СТРАНИЦ`';
-  const badge = shouldFail(results, failOn) ? '❌ FAIL' : '✅ PASS';
+  const badge = errors.length ? '⚠ НЕ ЗАВЕРШЕНО' : shouldFail(results, failOn) ? '❌ FAIL' : '✅ PASS';
   const lines = [
     `## Проверка 152-ФЗ · \`${badge}\``,
     `Проверено страниц и файлов: ${summary.targets} · Замечаний: ${summary.total} · Критических: ${summary.critical}`,
@@ -165,18 +185,23 @@ export function formatPrComment(results, { whiteLabel = false, failOn, baseDir }
   }
   const first = top[0].finding;
   lines.push('', `**${tableCell(first.title)}**`, '', markdownText(first.fix));
-  const example = fixExample(first);
-  if (Object.hasOwn(LOADERS, first.ruleId)) {
-    const loader = first.ruleId === 'foreign-session-replay' && first.title.includes('clarity.ms')
-      ? 'www.clarity.ms/tag/' : LOADERS[first.ruleId];
-    lines.push('', 'Удалите загрузчик и связанный код инициализации. Пример без параметров проекта.',
-      '```diff', `- <script src="https://${loader}"></script>`, '```');
-  } else if (example) {
-    lines.push('', 'Пример для первой строки таблицы. Проверьте адреса и обработку на сервере.', '```html', example, '```');
-    if (first.ruleId === 'foreign-captcha') {
-      lines.push('Удалите внешний виджет. На сервере отклоняйте заявки с заполненным website_check и ограничьте частоту отправки.');
+  if (suggestFixes) {
+    appendSuggestions(lines, results, true);
+  } else {
+    const example = fixExample(first);
+    if (Object.hasOwn(LOADERS, first.ruleId)) {
+      const loader = first.ruleId === 'foreign-session-replay' && first.title.includes('clarity.ms')
+        ? 'www.clarity.ms/tag/' : LOADERS[first.ruleId];
+      lines.push('', 'Удалите загрузчик и связанный код инициализации. Пример без параметров проекта.',
+        '```diff', `- <script src="https://${loader}"></script>`, '```');
+    } else if (example) {
+      lines.push('', 'Пример для первой строки таблицы. Проверьте адреса и обработку на сервере.', '```html', example, '```');
+      if (first.ruleId === 'foreign-captcha') {
+        lines.push('Удалите внешний виджет. На сервере отклоняйте заявки с заполненным website_check и ограничьте частоту отправки.');
+      }
     }
   }
+  if (suggestFixes && !whiteLabel) lines.push('', 'Полный пакет правок за 48 часов включает повторную проверку.');
   if (!whiteLabel) lines.push('', `[Получить полный Фикс-пак с готовыми правками](${PRICING})`);
   return lines.join('\n');
 }
@@ -254,6 +279,29 @@ export function formatSarif(results, { whiteLabel = false, baseDir } = {}) {
 
 export function formatReport(results, format = 'text', options = {}) {
   const fmt = String(format || 'text').toLowerCase();
+  const whiteLabel = Boolean(options.whiteLabel || options.brandName);
+  const errors = options.errors ?? [];
+  const settings = { ...options, whiteLabel };
+  let output = render(results, fmt, settings);
+  if (fmt === 'json' && (errors.length || options.truncated)) {
+    const failures = errors.map(e => ({ target: targetLabel(e.target), message: e.message }));
+    output = JSON.stringify({ ...JSON.parse(output), errors: failures, truncated: Boolean(options.truncated) }, null, 2);
+  } else if (fmt === 'sarif' && errors.length) {
+    const sarif = JSON.parse(output);
+    sarif.runs[0].invocations = [{
+      executionSuccessful: false,
+      toolExecutionNotifications: errors.map(e => ({ level: 'error', message: { text: targetLabel(e.target) + ' · ' + e.message } })),
+    }];
+    output = JSON.stringify(sarif, null, 2);
+  } else if (!['json', 'sarif', 'html'].includes(fmt)) {
+    const notes = errors.map(e => tableCell(targetLabel(e.target)) + ' · ' + tableCell(e.message));
+    if (options.truncated) notes.push('Достигнут лимит страниц.');
+    if (notes.length) output += '\n\n' + notes.join('\n');
+  }
+  return whiteLabel ? redactPublisher(output) : output;
+}
+
+function render(results, fmt, options) {
   if (fmt === 'json') {
     return JSON.stringify({
       tool: 'rkn-152fz-check',

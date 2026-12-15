@@ -51,6 +51,65 @@ npx --yes github:limbslayer5/rkn-152fz-check --file ./dist --format html --white
 - `1`: найдены признаки риска уровня `--fail-on` и выше (`critical` / `high` / `medium` / `low` / `none`).
 - `2`: ошибка параметров запуска или сетевого запроса.
 
+## Проверка для агентств
+
+Передайте сканеру карту сайта (файлом или ссылкой) либо текстовый файл, где в каждой строке один публичный URL. Пустые строки и строки с `#` в начале он пропустит, а повторы одной страницы с разными якорями посчитает один раз.
+
+```sh
+npx --yes github:limbslayer5/rkn-152fz-check --sitemap https://example.org/sitemap.xml --max-pages 10 --suggest-fixes --format html --out audit.html
+npx --yes github:limbslayer5/rkn-152fz-check --sitemap sitemap.xml --format html --out review.html
+npx --yes github:limbslayer5/rkn-152fz-check --urls urls.txt --brand-name "Студия Маяк" --brand-logo studio.png --client-name "Книжная лавка" --suggest-fixes --format html --out client.html
+```
+
+Чтобы получить PDF, откройте отчёт, выберите «Печать / Сохранить в PDF» и отключите колонтитулы, иначе в файл попадёт локальный путь. С `--brand-name` в отчёте будет бренд агентства, а не наш. Логотип можно взять из локального PNG или JPEG до 512 КиБ, он встроится прямо в отчёт.
+
+По умолчанию проверяется до 10 страниц, максимум 100. Карт читается не больше 16, вложенность индексов до трёх уровней. Локальный индекс может ссылаться на XML в своей папке или на публичные адреса HTTP(S). Перед каждым запросом проверяются DNS и редиректы, частные адреса блокируются, на ответ даётся 15 секунд. Страницы, которые не открылись, попадают в отдельный блок. Параметры и якоря ссылок в HTML и отчётах для CI скрыты. `--allow-private` нужен только для доверенных локальных стендов.
+
+`--suggest-fixes` добавляет к поддерживаемым правилам короткий пример исправления во всех форматах отчёта. Файлы сайта сканер не трогает, так что сверьте пример со своей разметкой. [Проверка за 1 990 ₽](https://audit152fz.ru/#pricing) на 100% засчитывается в стоимость пакета правок за 14 900 ₽ с повторной проверкой за 48 часов. [Написать боту](https://t.me/audit152fz_ru_bot?start=oss_cli).
+
+Для GitHub Actions достаточно добавить `suggest-fixes: 'true'` в блок `with`. Код выхода зависит от порога `--fail-on`. Если страницу не удалось проверить, код выхода равен 2 даже при `--fail-on none`.
+
+## GitLab CI и Bitbucket Pipelines
+
+Подставьте адрес своей публичной страницы. Сохраняйте отчёт и при ошибке проверки.
+
+**.gitlab-ci.yml**
+
+```yaml
+audit_152fz:
+  image: node:22
+  script:
+    - npx --yes github:limbslayer5/rkn-152fz-check --url https://example.org/ --junit test-reports/audit.xml --badge-json badge.json
+  artifacts:
+    when: always
+    reports:
+      junit: test-reports/audit.xml
+    paths:
+      - test-reports/audit.xml
+      - badge.json
+```
+
+**bitbucket-pipelines.yml**
+
+```yaml
+image: node:22
+pipelines:
+  default:
+    - step:
+        name: Проверка сайта
+        script:
+          - npx --yes github:limbslayer5/rkn-152fz-check --url https://example.org/ --junit test-reports/audit.xml --badge-json badge.json
+        artifacts:
+          - test-reports/audit.xml
+          - badge.json
+```
+
+Замечания попадают в JUnit как `failure`, а страницы, которые не удалось проверить, как `error`. Для значка в README откройте публичный доступ только к `badge.json` по постоянному адресу HTTPS и замените адрес примера в ссылке Shields.
+
+```md
+![Проверка по 152-ФЗ](https://img.shields.io/endpoint?url=https%3A%2F%2Fexample.org%2Fbadge.json)
+```
+
 ## Использование в GitHub Actions
 
 ```yaml

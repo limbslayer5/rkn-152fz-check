@@ -1,13 +1,10 @@
 import { readFile, readdir, stat } from 'node:fs/promises';
-import { lookup } from 'node:dns/promises';
-import net from 'node:net';
+import { readPublicUrl } from './network.mjs';
+export { assertSafeUrl, isPrivateIp, MAX_HTML_BYTES } from './network.mjs';
 import { extname, join, resolve } from 'node:path';
 import { FOREIGN_SERVICES, matchForeignFormAction, matchForeignService, PATTERNS } from './rules.mjs';
 
-export const MAX_HTML_BYTES = 2 * 1024 * 1024;
 const CAPTCHA = FOREIGN_SERVICES.find(rule => rule.id === 'foreign-captcha');
-const DEFAULT_TIMEOUT_MS = 15_000;
-const MAX_REDIRECTS = 5;
 
 function decodeEntities(raw) {
   return String(raw || '')
@@ -133,92 +130,6 @@ function hasNearbyPolicy(markup, start, end, before, after) {
       /^\s*(?:<(?:p|span|div|small)\b[^>]*>\s*)*[^<>]{0,80}$/i.test(markup.slice(end, after.start))) return true;
   return Boolean(before && start - before.end <= 300 &&
     /^[^<>]{0,80}(?:<\/(?:p|span|div|small)>\s*)*$/i.test(markup.slice(before.end, start)));
-}
-
-function parseIpv4(clean) {
-  const parts = clean.split('.').map(Number);
-  if (parts.length !== 4 || parts.some(n => !Number.isInteger(n) || n < 0 || n > 255)) return null;
-  return parts;
-}
-
-function isPrivateIpv4Parts([a, b, c]) {
-  if (a === 0 || a === 10 || a === 127 || a >= 224) return true; // 0/8, 10/8, 127/8, multicast/reserved 224+/4
-  if (a === 100 && b >= 64 && b <= 127) return true; // CGNAT 100.64/10
-  if (a === 169 && b === 254) return true; // link-local / cloud metadata
-  if (a === 172 && b >= 16 && b <= 31) return true; // RFC1918
-  if (a === 192 && b === 0 && (c === 0 || c === 2)) return true; // IETF protocol / TEST-NET-1
-  if (a === 192 && b === 88 && c === 99) return true; // 6to4 relay
-  if (a === 192 && b === 168) return true; // RFC1918
-  if (a === 198 && (b === 18 || b === 19)) return true; // benchmarking
-  if (a === 198 && b === 51 && c === 100) return true; // TEST-NET-2
-  if (a === 203 && b === 0 && c === 113) return true; // TEST-NET-3
-  return false;
-}
-
-export function isPrivateIp(ip) {
-  const raw = String(ip || '').trim().toLowerCase().replace(/^\[|\]$/g, '').split('%')[0];
-  if (!raw) return true;
-  if (raw.startsWith('::ffff:')) {
-    const tail = raw.slice(7);
-    if (net.isIPv4(tail)) return isPrivateIp(tail);
-    const hexMatch = /^([0-9a-f]{1,4}):([0-9a-f]{1,4})$/.exec(tail);
-    if (hexMatch) {
-      const hi = parseInt(hexMatch[1], 16);
-      const lo = parseInt(hexMatch[2], 16);
-      return isPrivateIpv4Parts([(hi >> 8) & 255, hi & 255, (lo >> 8) & 255, lo & 255]);
-    }
-    return true;
-  }
-  if (net.isIPv4(raw)) {
-    const parts = parseIpv4(raw);
-    return !parts || isPrivateIpv4Parts(parts);
-  }
-  if (net.isIPv6(raw)) {
-    if (raw === '::' || raw === '::1' || raw === '0:0:0:0:0:0:0:0' || raw === '0:0:0:0:0:0:0:1') return true;
-    const firstGroup = raw.split(':')[0] || '';
-    // ULA fc00::/7, link-local fe80::/10, site-local fec0::/10, multicast ff00::/8
-    if (/^(?:fc|fd|fe[89ab]|fe[cdef]|ff)/i.test(firstGroup)) return true;
-    // NAT64 64:ff9b::/96, documentation 2001:db8::/32, Teredo 2001::/32, 6to4 2002::/16, discard 100::/64
-    if (/^(?:64:ff9b:|2001:db8:|2001:0?:|2002:|100::)/i.test(raw)) return true;
-    return false;
-  }
-  return true;
-}
-
-export async function assertSafeUrl(rawUrl, { allowPrivate = false, resolveHost = lookup } = {}) {
-  let parsed;
-  try {
-    parsed = new URL(rawUrl);
-  } catch {
-    throw new Error(`Некорректный адрес URL: "${rawUrl}"`);
-  }
-  if (!['http:', 'https:'].includes(parsed.protocol)) {
-    throw new Error(`Неподдерживаемый протокол "${parsed.protocol}". Разрешены только http и https.`);
-  }
-  if (parsed.username || parsed.password) {
-    throw new Error('Логин и пароль в URL не поддерживаются.');
-  }
-  const host = parsed.hostname.toLowerCase().replace(/^\[|\]$/g, '').replace(/\.$/, '');
-  if (!allowPrivate) {
-    if (
-      !host ||
-      host === 'localhost' ||
-      /\.(?:localhost|local|internal|lan|home|arpa)$/i.test(host)
-    ) {
-      throw new Error(`Заблокирован локальный хост "${host}". Для локальной проверки укажите --allow-private.`);
-    }
-    if (net.isIP(host)) {
-      if (isPrivateIp(host)) {
-        throw new Error(`Заблокирован приватный IP "${host}". Для локальной проверки укажите --allow-private.`);
-      }
-    } else {
-      const records = await resolveHost(host, { all: true });
-      if (!Array.isArray(records) || !records.length || records.some(r => isPrivateIp(r.address))) {
-        throw new Error(`Домен "${host}" указывает на приватный IP. Для локальной проверки укажите --allow-private.`);
-      }
-    }
-  }
-  return parsed;
 }
 
 function finalizeResult(target, findings) {
@@ -580,39 +491,6 @@ export function analyzeHtml152Fz(html, { target = 'input.html', baseUrl = null }
   return finalizeResult(target, findings);
 }
 
-async function readResponseWithCap(res, limit = MAX_HTML_BYTES) {
-  const lenHeader = res.headers?.get?.('content-length');
-  if (lenHeader && /^\d+$/.test(lenHeader.trim()) && Number(lenHeader.trim()) > limit) {
-    throw new Error(`Страница превышает лимит ${limit} байт.`);
-  }
-  if (res.body && typeof res.body.getReader === 'function') {
-    const reader = res.body.getReader();
-    const chunks = [];
-    let total = 0;
-    try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        const buf = Buffer.from(value);
-        total += buf.byteLength;
-        if (total > limit) {
-          await reader.cancel().catch(() => {});
-          throw new Error(`Страница превышает лимит ${limit} байт.`);
-        }
-        chunks.push(buf);
-      }
-    } finally {
-      reader.releaseLock();
-    }
-    return Buffer.concat(chunks, total);
-  }
-  const buf = Buffer.from(await res.arrayBuffer());
-  if (buf.byteLength > limit) {
-    throw new Error(`Страница превышает лимит ${limit} байт.`);
-  }
-  return buf;
-}
-
 function decodeHtmlBytes(buf, contentType = '') {
   const head = buf.toString('latin1', 0, Math.min(buf.length, 16384));
   const match = /charset\s*=\s*["']?([\w-]+)/i.exec(contentType + ';' + head);
@@ -627,43 +505,12 @@ function decodeHtmlBytes(buf, contentType = '') {
   return new TextDecoder('utf-8').decode(buf);
 }
 
-export async function fetchPageHtml(rawUrl, {
-  timeoutMs = DEFAULT_TIMEOUT_MS,
-  allowPrivate = false,
-  fetchImpl = fetch,
-  resolveHost = lookup,
-} = {}) {
-  let currentUrl = rawUrl;
-  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
-    const parsed = await assertSafeUrl(currentUrl, { allowPrivate, resolveHost });
-    const res = await fetchImpl(parsed.href, {
-      method: 'GET',
-      redirect: 'manual',
-      headers: {
-        'user-agent': 'Mozilla/5.0 (compatible; rkn-152fz-check/2.0; +https://audit152fz.ru/)',
-        accept: 'text/html,application/xhtml+xml;q=0.9,*/*;q=0.1',
-        'accept-language': 'ru-RU,ru;q=0.9',
-      },
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-
-    if (res.status >= 300 && res.status < 400) {
-      const location = res.headers.get('location');
-      if (!location) throw new Error(`Редирект (${res.status}) без заголовка Location: ${parsed.href}`);
-      currentUrl = new URL(location, parsed.href).href;
-      continue;
-    }
-    if (!res.ok) {
-      throw new Error(`HTTP ${res.status} при загрузке ${parsed.href}`);
-    }
-    const contentType = res.headers?.get?.('content-type') || '';
-    if (contentType && !/^(?:text\/html|application\/xhtml\+xml)\b/i.test(contentType)) {
-      throw new Error(`Ожидался HTML-документ, получен Content-Type "${contentType}": ${parsed.href}`);
-    }
-    const buf = await readResponseWithCap(res, MAX_HTML_BYTES);
-    return { url: parsed.href, status: res.status, html: decodeHtmlBytes(buf, contentType) };
+export async function fetchPageHtml(rawUrl, options = {}) {
+  const { url, status, data, contentType } = await readPublicUrl(rawUrl, { ...options, sitemap: false });
+  if (contentType && !/^\s*(?:text\/html|application\/xhtml\+xml)\b/i.test(contentType)) {
+    throw new Error('Ожидался HTML-документ, получен Content-Type ' + (contentType || 'none'));
   }
-  throw new Error(`Слишком много редиректов (>${MAX_REDIRECTS}) для ${rawUrl}`);
+  return { url, status, html: decodeHtmlBytes(data, contentType) };
 }
 
 export async function scanUrl152Fz(rawUrl, options = {}) {

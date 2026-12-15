@@ -1,10 +1,14 @@
 #!/usr/bin/env node
 import { realpathSync } from 'node:fs';
+import { mkdir, stat } from 'node:fs/promises';
+import { dirname, relative } from 'node:path';
+import { collectUrls, pageLimit, readLogo } from '../src/batch.mjs';
+import { renderBadge, renderJUnit } from '../src/ci.mjs';
 import { writeReport } from '../src/print.mjs';
 import { fileURLToPath } from 'node:url';
 import { filterResults, scanPath152Fz, scanUrl152Fz } from '../src/scanner.mjs';
 import { shouldFail } from '../src/rules.mjs';
-import { formatReport, TOOL_VERSION } from '../src/report.mjs';
+import { formatReport, redactPublisher, TOOL_VERSION } from '../src/report.mjs';
 
 const HELP = `rkn-152fz-check v${TOOL_VERSION} — быстрая техническая проверка сайта и бандлов по 152-ФЗ (без внешних зависимостей)
 
@@ -15,6 +19,15 @@ const HELP = `rkn-152fz-check v${TOOL_VERSION} — быстрая техниче
 Опции:
   --url <url>             Проверить публичную страницу по HTTP/HTTPS (можно повторять)
   --file <path>           Проверить локальный HTML/CSS/JS файл или каталог (можно повторять)
+  --sitemap <url|файл>    Прочитать карту сайта в XML или индекс карт
+  --urls <файл>           Прочитать по одному адресу из каждой строки
+  --max-pages <n>         Лимит страниц в пакете (1–100, по умолчанию 10)
+  --brand-name <название> Указать агентство и убрать рекламу сервиса
+  --brand-logo <файл>     Встроить локальный PNG или JPEG до 512 КиБ
+  --client-name <имя>     Указать клиента в HTML
+  --junit <файл>          Сохранить отчёт JUnit
+  --badge-json <файл>     Сохранить JSON для значка Shields
+  --suggest-fixes         Показать двухстрочные примеры правок
   --format <fmt>          text | json | markdown | sarif | pr-comment | html (по умолчанию: text)
                           Сокращения для Markdown: md, summary
   --fail-on <level>       critical | high | medium | low | none (по умолчанию: high)
@@ -32,6 +45,11 @@ const HELP = `rkn-152fz-check v${TOOL_VERSION} — быстрая техниче
 
 const ALLOWED_FORMATS = new Set(['text', 'json', 'markdown', 'md', 'summary', 'sarif', 'pr-comment', 'html']);
 const ALLOWED_FAIL_ON = new Set(['critical', 'high', 'medium', 'low', 'none']);
+
+const values = {
+  '--urls': 'urlsFile', '--sitemap': 'sitemap', '--brand-name': 'brandName', '--brand-logo': 'brandLogo',
+  '--client-name': 'clientName', '--junit': 'junit', '--badge-json': 'badgeJson', '--max-pages': 'maxPages',
+};
 
 export function parseCliArgs(argv) {
   const opts = {
@@ -59,7 +77,13 @@ export function parseCliArgs(argv) {
     const a = argv[i];
     if (a === '-h' || a === '--help') opts.help = true;
     else if (a === '-v' || a === '--version') opts.version = true;
-    else if (a === '--url') {
+    else if (a === '--suggest-fixes') opts.suggestFixes = true;
+    else if (Object.hasOwn(values, a)) {
+      const value = takeValue(i++, a).trim();
+      if (!value) throw new Error('Пустое значение параметра ' + a);
+      opts[values[a]] = a === '--max-pages' ? pageLimit(value) : value;
+      if (a === '--brand-name') opts.whiteLabel = true;
+    } else if (a === '--url') {
       const val = takeValue(i, '--url');
       if (!/^https?:\/\//i.test(val)) throw new Error(`Некорректный URL для --url: "${val}"`);
       opts.urls.push(val);
@@ -123,23 +147,51 @@ if (isMainModule()) {
       console.log(TOOL_VERSION);
       process.exit(0);
     }
-    if (opts.help || (!opts.urls.length && !opts.files.length)) {
+    if (opts.help || (!opts.urls.length && !opts.files.length && !opts.urlsFile && !opts.sitemap)) {
       console.log(HELP);
       process.exit(opts.help ? 0 : 2);
     }
+    const batch = Boolean(opts.sitemap || opts.urlsFile || (opts.maxPages && opts.urls.length));
+    const input = batch ? await collectUrls(opts) : { urls: opts.urls, inputs: [] };
+    const logo = await readLogo(opts.brandLogo);
+    const errors = [];
     const rawResults = [];
-    for (const url of opts.urls) {
-      rawResults.push(await scanUrl152Fz(url, { timeoutMs: opts.timeoutMs, allowPrivate: opts.allowPrivate }));
+    for (const url of input.urls) {
+      try {
+        rawResults.push(await scanUrl152Fz(url, { timeoutMs: opts.timeoutMs, allowPrivate: opts.allowPrivate }));
+      } catch (error) {
+        if (!batch && !opts.junit && !opts.badgeJson) throw error;
+        errors.push({ target: url, message: error.message });
+      }
     }
     for (const file of opts.files) {
       rawResults.push(...(await scanPath152Fz(file, { ignorePaths: opts.ignorePaths, ignoreRules: opts.ignoreRules })));
     }
-    const results = filterResults(rawResults, { ignoreRules: opts.ignoreRules, ignorePaths: opts.ignorePaths });
+    const results = filterResults(rawResults, opts);
     const failed = shouldFail(results, opts.failOn);
-    const output = formatReport(results, opts.format, { whiteLabel: opts.whiteLabel, failOn: opts.failOn });
-    if (opts.out) await writeReport(opts.out, output, opts.format, results);
+    const output = formatReport(results, opts.format, { ...opts, batch, logo, truncated: input.truncated, errors });
+    const files = [];
+    if (opts.out) files.push([opts.out, output]);
+    if (opts.junit) files.push([opts.junit, renderJUnit(results, errors)]);
+    if (opts.badgeJson) files.push([opts.badgeJson, renderBadge(results, errors)]);
+    const reserved = [...input.inputs, opts.sitemap, opts.urlsFile, opts.brandLogo, ...opts.files,
+      ...results.map(r => r.target), process.env.GITHUB_STEP_SUMMARY, process.env.GITHUB_OUTPUT]
+      .filter(path => path && !/^https?:/i.test(path));
+    for (const [file] of files) {
+      if (reserved.some(path => !relative(path, file))) throw new Error('Выберите разные пути для исходных файлов и отчётов.');
+      reserved.push(file);
+      await mkdir(dirname(file), { recursive: true });
+      const existing = await stat(file).catch(error => {
+        if (error.code !== 'ENOENT') throw error;
+      });
+      if (existing && !existing.isFile()) throw new Error('Выходной путь должен указывать на файл.');
+    }
+    for (const [file, content] of files) {
+      await writeReport(file, opts.whiteLabel ? redactPublisher(content) : content, opts.format, results);
+    }
     console.log(output);
-    if (failed) process.exitCode = 1;
+    if (errors.length) process.exitCode = 2;
+    else if (failed) process.exitCode = 1;
   } catch (err) {
     console.error(`Ошибка: ${err.message}`);
     process.exitCode = 2;
