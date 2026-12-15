@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
-import { mkdir, open, rename, rm, writeFile } from 'node:fs/promises';
-import { dirname, join, relative, win32 } from 'node:path';
+import { setTimeout as delay } from 'node:timers/promises';
+import { mkdir, open, rename, rm } from 'node:fs/promises';
+import { dirname, join, posix, relative, win32 } from 'node:path';
 
 export function htmlText(value) {
   return String(value ?? '').replace(/[\r\n]+/g, ' ')
@@ -13,14 +14,24 @@ export function markdownText(value) {
 }
 
 // Client copies should not include runner directories, URL credentials or query strings.
-export function targetLabel(target) {
+export function targetLabel(target, baseDir = process.cwd()) {
   const raw = String(target ?? '');
   if (/^https?:\/\//i.test(raw)) {
     const url = new URL(raw);
     return url.origin + url.pathname;
   }
-  const path = relative(process.cwd(), raw).replaceAll('\\', '/');
-  return /^(?:\.\.(?:\/|$)|\/|[a-z]:\/)/i.test(path) ? win32.basename(raw) : path;
+  const windows = /^(?:[a-z]:[\\/]|\\\\)/i;
+  const paths = windows.test(raw) || (windows.test(baseDir) && !raw.startsWith('/')) ? win32 : posix;
+  const path = raw.replaceAll('\\', '/');
+  const label = paths.relative(baseDir, paths.resolve(baseDir, path)).replaceAll('\\', '/');
+  return /^(?:\.\.(?:\/|$)|\/|[a-z]:\/)/i.test(label) ? win32.basename(raw) : label;
+}
+
+export function normalizeArtifactUri(target, baseDir) {
+  const label = targetLabel(target, baseDir);
+  if (!label) throw new TypeError('Пустой путь к файлу.');
+  if (/^https?:\/\//i.test(label)) return label.replace(/%(?![\da-f]{2})/gi, '%25');
+  return label.split('/').map(encodeURIComponent).join('/');
 }
 
 const styles = `
@@ -68,6 +79,43 @@ a { color: #114f90; text-underline-offset: .2em }
   dl, article, aside { break-inside: avoid }
 }`;
 
+export function validateResult(result, keys) {
+  const { findings, counts } = result;
+  if (typeof result.target !== 'string' || !result.target.trim() || !Array.isArray(findings) || result.total !== findings.length ||
+      keys.some(key => counts[key] !== findings.filter(f => f.severity === key).length) ||
+      findings.some(f => [f.ruleId, f.title, f.fix, f.article].some(text => typeof text !== 'string' || !text.trim()) ||
+        !keys.includes(f.severity) || !Number.isSafeInteger(f.line) || f.line < 1)) {
+    throw new TypeError('Неполный результат проверки. Проверьте адрес, число замечаний и номера строк.');
+  }
+}
+
+// Keep one example per rule. Preserve scan order for ties, including across files.
+export function topFindings(results, keys, baseDir) {
+  if (!Array.isArray(results)) throw new TypeError('Ожидается массив результатов проверки.');
+  const groups = new Map();
+  let order = 0;
+  for (const result of results) {
+    validateResult(result, keys);
+    const target = targetLabel(result.target, baseDir);
+    for (const finding of result.findings) {
+      const previous = groups.get(finding.ruleId);
+      const priority = keys.indexOf(finding.severity);
+      if (!previous || priority < previous.priority) {
+        groups.set(finding.ruleId, { target, finding, priority, order, count: (previous?.count || 0) + 1 });
+      } else {
+        previous.count++;
+      }
+      order++;
+    }
+  }
+  return [...groups.values()].sort((a, b) => a.priority - b.priority || a.order - b.order).slice(0, 5);
+}
+
+export function tableCell(value) {
+  const text = value.length > 140 ? '…' + value.slice(-139) : value;
+  return markdownText(text).replaceAll('@', '&#64;').replace(/(?<!&)#(?=\d)/g, '&#35;');
+}
+
 export function reportDocument(results, summary, levels, findingCard, copy) {
   const keys = Object.keys(levels);
   const stats = keys.map(key =>
@@ -75,12 +123,8 @@ export function reportDocument(results, summary, levels, findingCard, copy) {
   ).join('\n');
 
   const sections = results.map(result => {
-    const { findings, counts } = result;
-    if (!result.target || !Array.isArray(findings) || result.total !== findings.length ||
-        keys.some(key => counts[key] !== findings.filter(f => f.severity === key).length) ||
-        findings.some(f => !Object.hasOwn(levels, f.severity) || !Number.isSafeInteger(f.line) || f.line < 1)) {
-      throw new TypeError('Неполный результат проверки. Проверьте адрес, число замечаний и номера строк.');
-    }
+    validateResult(result, keys);
+    const { findings } = result;
     const ordered = [...findings].sort((a, b) => keys.indexOf(a.severity) - keys.indexOf(b.severity) || a.line - b.line);
     return `<section><h2>${htmlText(targetLabel(result.target))}</h2>
 ${ordered.length ? ordered.map(findingCard).join('\n') : `<p>${htmlText(copy.clean)}</p>`}</section>`;
@@ -107,12 +151,11 @@ ${copy.offer}
 }
 
 // При параллельной записи клиент должен получить один целый отчёт.
-export async function writeReport(file, output, format, results) {
+export async function writeReport(file, output, _format, results) {
   const dir = dirname(file);
   await mkdir(dir, { recursive: true });
-  if (format.toLowerCase() !== 'html') return writeFile(file, output + '\n', 'utf8');
   if (results.some(({ target }) => !/^https?:/i.test(target) && relative(target, file) === '')) {
-    throw new Error('Сохраните HTML-отчёт отдельно от проверяемых файлов.');
+    throw new Error('Сохраните отчёт отдельно от проверяемых файлов.');
   }
   const temporary = join(dir, '.report-' + randomUUID() + '.tmp');
   const handle = await open(temporary, 'wx', 0o600);
@@ -122,7 +165,16 @@ export async function writeReport(file, output, format, results) {
     } finally {
       await handle.close();
     }
-    await rename(temporary, file);
+    // A competing Windows writer can briefly hold the destination open.
+    for (let attempt = 0; ; attempt++) {
+      try {
+        await rename(temporary, file);
+        break;
+      } catch (error) {
+        if (attempt >= 3 || !['EPERM', 'EBUSY', 'EACCES'].includes(error.code)) throw error;
+        await delay(10 * 2 ** attempt);
+      }
+    }
   } catch (error) {
     await rm(temporary, { force: true });
     throw error;

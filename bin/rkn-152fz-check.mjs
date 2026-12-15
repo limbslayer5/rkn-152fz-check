@@ -15,7 +15,7 @@ const HELP = `rkn-152fz-check v${TOOL_VERSION} — быстрая техниче
 Опции:
   --url <url>             Проверить публичную страницу по HTTP/HTTPS (можно повторять)
   --file <path>           Проверить локальный HTML/CSS/JS файл или каталог (можно повторять)
-  --format <fmt>          text | json | markdown | sarif | html (по умолчанию: text)
+  --format <fmt>          text | json | markdown | sarif | pr-comment | html (по умолчанию: text)
                           Сокращения для Markdown: md, summary
   --fail-on <level>       critical | high | medium | low | none (по умолчанию: high)
   --ignore-rule <id>      Игнорировать правило (можно повторять или через запятую)
@@ -30,7 +30,7 @@ const HELP = `rkn-152fz-check v${TOOL_VERSION} — быстрая техниче
 Полная браузерная проверка и готовые патчи: https://audit152fz.ru/
 Быстрая проверка в Telegram: @audit152fz_ru_bot`;
 
-const ALLOWED_FORMATS = new Set(['text', 'json', 'markdown', 'md', 'summary', 'sarif', 'html']);
+const ALLOWED_FORMATS = new Set(['text', 'json', 'markdown', 'md', 'summary', 'sarif', 'pr-comment', 'html']);
 const ALLOWED_FAIL_ON = new Set(['critical', 'high', 'medium', 'low', 'none']);
 
 export function parseCliArgs(argv) {
@@ -69,7 +69,7 @@ export function parseCliArgs(argv) {
       i++;
     } else if (a === '--format') {
       const val = takeValue(i, '--format').toLowerCase();
-      if (!ALLOWED_FORMATS.has(val)) throw new Error(`Неподдерживаемый формат "${val}". Допустимо: text, json, markdown, md, summary, sarif, html.`);
+      if (!ALLOWED_FORMATS.has(val)) throw new Error(`Неподдерживаемый формат "${val}". Допустимо: text, json, markdown, md, summary, sarif, pr-comment, html.`);
       opts.format = val;
       i++;
     } else if (a === '--fail-on') {
@@ -135,10 +135,11 @@ if (isMainModule()) {
       rawResults.push(...(await scanPath152Fz(file, { ignorePaths: opts.ignorePaths, ignoreRules: opts.ignoreRules })));
     }
     const results = filterResults(rawResults, { ignoreRules: opts.ignoreRules, ignorePaths: opts.ignorePaths });
-    const output = formatReport(results, opts.format, { whiteLabel: opts.whiteLabel });
+    const failed = shouldFail(results, opts.failOn);
+    const output = formatReport(results, opts.format, { whiteLabel: opts.whiteLabel, failOn: opts.failOn });
     if (opts.out) await writeReport(opts.out, output, opts.format, results);
     console.log(output);
-    if (shouldFail(results, opts.failOn)) process.exitCode = 1;
+    if (failed) process.exitCode = 1;
   } catch (err) {
     console.error(`Ошибка: ${err.message}`);
     process.exitCode = 2;

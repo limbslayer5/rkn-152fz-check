@@ -1,4 +1,5 @@
 import { appendFile } from 'node:fs/promises';
+import { relative } from 'node:path';
 import { writeReport } from './print.mjs';
 import { filterResults, scanPath152Fz, scanUrl152Fz } from './scanner.mjs';
 import { shouldFail } from './rules.mjs';
@@ -20,7 +21,7 @@ export async function runAction(env = process.env, deps = {}) {
   const urlInput = getActionInput('url', env);
   const fileInput = getActionInput('file', env);
   const failOn = getActionInput('fail-on', env) || 'high';
-  const format = getActionInput('format', env) || 'markdown';
+  const format = getActionInput('format', env).toLowerCase() || 'markdown';
   const reportFile = getActionInput('report-file', env);
   const ignoreRules = splitList(getActionInput('ignore-rule', env));
   const ignorePaths = splitList(getActionInput('ignore-path', env));
@@ -34,6 +35,10 @@ export async function runAction(env = process.env, deps = {}) {
 
   if (/[\r\n]/.test(reportFile)) {
     throw new Error('Укажите один путь в "report-file" без переноса строки.');
+  }
+
+  if (reportFile && [env.GITHUB_OUTPUT, env.GITHUB_STEP_SUMMARY].some(p => p && !relative(p, reportFile))) {
+    throw new Error('Укажите в "report-file" отдельный путь для отчёта.');
   }
 
   if (!urlInput && !fileInput) {
@@ -55,9 +60,16 @@ export async function runAction(env = process.env, deps = {}) {
   const results = filterResults(rawResults, { ignoreRules, ignorePaths });
   const summary = summarizeResults(results);
   const failed = shouldFail(results, failOn);
-  const output = formatReport(results, format, { whiteLabel });
+  const output = formatReport(results, format, {
+    whiteLabel, failOn, baseDir: env.GITHUB_WORKSPACE || process.cwd(),
+  });
 
   if (reportFile) await writeReport(reportFile, output, format, results);
+  if (env.GITHUB_STEP_SUMMARY) {
+    const markdown = format === 'pr-comment' ? output : formatMarkdown(results, { whiteLabel });
+    await appendFile(env.GITHUB_STEP_SUMMARY, markdown + '\n', 'utf8');
+  }
+
   if (env.GITHUB_OUTPUT) {
     const lines = [
       `findings-count=${summary.total}`,
@@ -66,9 +78,6 @@ export async function runAction(env = process.env, deps = {}) {
       `report-path=${reportFile}`,
     ].join('\n') + '\n';
     await appendFile(env.GITHUB_OUTPUT, lines, 'utf8');
-  }
-  if (env.GITHUB_STEP_SUMMARY) {
-    await appendFile(env.GITHUB_STEP_SUMMARY, formatMarkdown(results, { whiteLabel }) + '\n', 'utf8');
   }
 
   return { summary, failed, output, results };

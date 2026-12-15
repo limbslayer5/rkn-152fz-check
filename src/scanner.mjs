@@ -2,9 +2,10 @@ import { readFile, readdir, stat } from 'node:fs/promises';
 import { lookup } from 'node:dns/promises';
 import net from 'node:net';
 import { extname, join, resolve } from 'node:path';
-import { matchForeignFormAction, matchForeignService, PATTERNS } from './rules.mjs';
+import { FOREIGN_SERVICES, matchForeignFormAction, matchForeignService, PATTERNS } from './rules.mjs';
 
 export const MAX_HTML_BYTES = 2 * 1024 * 1024;
+const CAPTCHA = FOREIGN_SERVICES.find(rule => rule.id === 'foreign-captcha');
 const DEFAULT_TIMEOUT_MS = 15_000;
 const MAX_REDIRECTS = 5;
 
@@ -62,10 +63,48 @@ function maskNonMarkupBodies(html) {
     .replace(/<style\b[^>]*>[\s\S]*?<\/style>/gi, maskSpan);
 }
 
+// Статические признаки скрытого элемента и его потомков. Внешний CSS и JS не исполняются.
+function maskHiddenMarkup(html) {
+  const parts = [];
+  const hiddenStyle = /(?:^|;)\s*(?:display\s*:\s*none|visibility\s*:\s*(?:hidden|collapse)|opacity\s*:\s*0(?:\.0+)?)(?:\s*!important)?\s*(?:;|$)/i;
+  let cursor = 0;
+  let hidden = null;
+  for (const tag of html.matchAll(/<(\/?)([a-z][\w:-]*)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi)) {
+    const name = tag[2].toLowerCase();
+    if (hidden) {
+      if (hidden.name !== name) continue;
+      hidden.depth += tag[1] ? -1 : 1;
+      if (hidden.depth) continue;
+      const end = tag.index + tag[0].length;
+      parts.push(maskSpan(html.slice(cursor, end)));
+      cursor = end;
+      hidden = null;
+      continue;
+    }
+    if (tag[1] || !/\b(?:hidden|inert|style)\b/i.test(tag[3])) continue;
+    const attrs = parseAttributes(tag[3]);
+    if (!Object.hasOwn(attrs, 'hidden') && !Object.hasOwn(attrs, 'inert') && attrs['aria-hidden']?.trim().toLowerCase() !== 'true' &&
+        !hiddenStyle.test(attrs.style || '')) continue;
+    parts.push(html.slice(cursor, tag.index));
+    cursor = tag.index;
+    if (/^(?:area|base|br|col|embed|hr|img|input|link|meta|param|source|track|wbr)$/.test(name)) {
+      parts.push(maskSpan(tag[0]));
+      cursor += tag[0].length;
+    } else {
+      hidden = { name, depth: 1 };
+    }
+  }
+  parts.push(hidden ? maskSpan(html.slice(cursor)) : html.slice(cursor));
+  return parts.join('');
+}
+
+const SCRIPT_URL = /(?<![\w.:/])(?:https?:)?\/\/(?:[a-z0-9._-]+@)?[a-z0-9.-]+\.[a-z]{2,}(?::\d+)?(?:\/[^\s'"\x60)<>\\]*)?/gi;
+
 function resolveMaybe(raw, baseUrl) {
   const clean = String(raw || '').trim();
   if (!clean || /^(?:javascript|mailto|tel|data|#):?/i.test(clean)) return null;
   try {
+    if (!baseUrl && clean.startsWith('//')) return new URL('https:' + clean).href;
     return baseUrl ? new URL(clean, baseUrl).href : new URL(clean).href;
   } catch {
     return null;
@@ -73,11 +112,27 @@ function resolveMaybe(raw, baseUrl) {
 }
 
 function isPolicyAnchor(href, text, title = '') {
-  if (!href || /^(?:#|javascript:|mailto:|tel:|data:)/i.test(href.trim())) return false;
+  href = href.trim();
+  if (!text || !href || /^(?:#|(?!https?:)[a-z][\w+.-]*:)/i.test(href)) return false;
   const combinedText = (text + ' ' + title).trim();
-  if (PATTERNS.nonPolicyHref.test(href) && !/политик/iu.test(combinedText)) return false;
-  if (PATTERNS.nonPolicyText.test(text.trim())) return false;
-  return PATTERNS.policyHref.test(href) || PATTERNS.policyText.test(combinedText);
+  const path = href.split(/[?#]/, 1)[0];
+  if (PATTERNS.nonPolicyText.test(text)) return false;
+  return PATTERNS.policyText.test(combinedText) ||
+    (!PATTERNS.nonPolicyHref.test(path) && PATTERNS.policyHref.test(path));
+}
+
+function labelLinks(html) {
+  return [...html.matchAll(/<a\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi)]
+    .map(a => parseAttributes(a[1]).href || '');
+}
+
+function hasNearbyPolicy(markup, start, end, before, after) {
+  if (after && after.start >= start && after.end <= end) return true;
+  // Соседняя подпись может находиться за границей form. Не переходим через footer или другую форму.
+  if (after && after.start >= end && after.start - end <= 300 &&
+      /^\s*(?:<(?:p|span|div|small)\b[^>]*>\s*)*[^<>]{0,80}$/i.test(markup.slice(end, after.start))) return true;
+  return Boolean(before && start - before.end <= 300 &&
+    /^[^<>]{0,80}(?:<\/(?:p|span|div|small)>\s*)*$/i.test(markup.slice(before.end, start)));
 }
 
 function parseIpv4(clean) {
@@ -202,10 +257,10 @@ export function analyzeCss152Fz(css, { target = 'styles.css', baseUrl = null } =
       line: lineAt(source, offset),
     });
   };
-  for (const m of noComments.matchAll(/url\(\s*['"]?(https?:\/\/[^'")\s]+)['"]?\s*\)/gi)) {
+  for (const m of noComments.matchAll(/url\(\s*['"]?((?:https?:)?\/\/[^'")\s]+)['"]?\s*\)/gi)) {
     check(m[1], 'CSS url()', m.index);
   }
-  for (const m of noComments.matchAll(/@import\s+(?:url\(\s*)?['"](https?:\/\/[^'"]+)['"]/gi)) {
+  for (const m of noComments.matchAll(/@import\s+(?:url\(\s*)?['"]((?:https?:)?\/\/[^'"]+)['"]/gi)) {
     check(m[1], 'CSS @import', m.index);
   }
   return finalizeResult(target, findings);
@@ -215,7 +270,7 @@ export function analyzeJs152Fz(js, { target = 'bundle.js' } = {}) {
   const source = String(js || '');
   const findings = [];
   const seen = new Set();
-  for (const m of source.matchAll(/https?:\/\/(?:[a-z0-9._-]+@)?[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\s'"`)<>\\]*)?/gi)) {
+  for (const m of source.matchAll(SCRIPT_URL)) {
     const hit = matchForeignService(m[0]);
     if (!hit) continue;
     const key = `${hit.id}|${hit.host}`;
@@ -238,9 +293,10 @@ export function analyzeJs152Fz(js, { target = 'bundle.js' } = {}) {
 export function analyzeHtml152Fz(html, { target = 'input.html', baseUrl = null } = {}) {
   const source = String(html || '');
   const noComments = maskComments(source);
-  const markupOnly = maskNonMarkupBodies(noComments);
+  const markupOnly = maskHiddenMarkup(maskNonMarkupBodies(noComments));
   const findings = [];
   const seenForeign = new Set();
+  const seenCaptchas = new Set();
 
   const checkForeignUrl = (rawUrl, sourceKind, line, { isFormAction = false, severityOverride = null } = {}) => {
     const resolved = resolveMaybe(rawUrl, baseUrl);
@@ -250,6 +306,7 @@ export function analyzeHtml152Fz(html, { target = 'input.html', baseUrl = null }
     const dedupe = `${hit.id}|${hit.host}`;
     if (seenForeign.has(dedupe)) return;
     seenForeign.add(dedupe);
+    if (hit.id === CAPTCHA.id) seenCaptchas.add(hit.service);
     findings.push({
       ruleId: hit.id,
       severity: severityOverride || hit.severity,
@@ -285,10 +342,10 @@ export function analyzeHtml152Fz(html, { target = 'input.html', baseUrl = null }
   const styleRe = /<style\b[^>]*>([\s\S]*?)<\/style>/gi;
   while ((m = styleRe.exec(noTemplate))) {
     const line = lineAt(source, m.index);
-    for (const u of m[1].matchAll(/url\(\s*['"]?(https?:\/\/[^'")\s]+)['"]?\s*\)/gi)) {
+    for (const u of m[1].matchAll(/url\(\s*['"]?((?:https?:)?\/\/[^'")\s]+)['"]?\s*\)/gi)) {
       checkForeignUrl(u[1], '<style> url()', line);
     }
-    for (const u of m[1].matchAll(/@import\s+(?:url\(\s*)?['"](https?:\/\/[^'"]+)['"]/gi)) {
+    for (const u of m[1].matchAll(/@import\s+(?:url\(\s*)?['"]((?:https?:)?\/\/[^'"]+)['"]/gi)) {
       checkForeignUrl(u[1], '<style> @import', line);
     }
   }
@@ -297,9 +354,31 @@ export function analyzeHtml152Fz(html, { target = 'input.html', baseUrl = null }
   const inlineScriptRe = /<script\b(?![^>]*\bsrc\s*=)[^>]*>([\s\S]*?)<\/script>/gi;
   while ((m = inlineScriptRe.exec(noTemplate))) {
     const line = lineAt(source, m.index);
-    for (const u of m[1].matchAll(/https?:\/\/(?:[a-z0-9._-]+@)?[a-z0-9.-]+\.[a-z]{2,}(?:\/[^\s'"`)<>]*)?/gi)) {
+    for (const u of m[1].matchAll(SCRIPT_URL)) {
       checkForeignUrl(u[0], 'встроенный <script>', line);
     }
+  }
+
+  // Загрузчик капчи может находиться в отдельном бандле. Разметка сама по себе не доказывает сетевой запрос.
+  for (const tag of markupOnly.matchAll(/<(?:div|span|button|input)\b((?:[^>"']|"[^"]*"|'[^']*')*)>/gi)) {
+    if (!/\bdata-sitekey\b/i.test(tag[1])) continue;
+    const attrs = parseAttributes(tag[1]);
+    if (!attrs['data-sitekey']?.trim() || Object.hasOwn(attrs, 'disabled') || attrs.type?.toLowerCase() === 'hidden') continue;
+    const marker = attrs.class?.split(/\s+/).find(c => Object.hasOwn(CAPTCHA.markers, c));
+    if (!marker) continue;
+    const service = CAPTCHA.markers[marker];
+    if (seenCaptchas.has(service)) continue;
+    seenCaptchas.add(service);
+    findings.push({
+      ruleId: CAPTCHA.id,
+      severity: CAPTCHA.severity,
+      category: CAPTCHA.category,
+      title: `Найдена разметка капчи ${service}`,
+      article: CAPTCHA.article,
+      details: `Обнаружены класс ${marker} и атрибут data-sitekey. Статический анализ не подтверждает загрузку виджета или передачу данных.`,
+      fix: CAPTCHA.fix,
+      line: lineAt(source, tag.index),
+    });
   }
 
   // 4. Глобальная ссылка на Политику обработки ПДн (строго вне <script>/<template>/<style>; ToS != Политика)
@@ -310,7 +389,7 @@ export function analyzeHtml152Fz(html, { target = 'input.html', baseUrl = null }
     const text = stripTags(m[2] || '');
     const href = attrs.href || '';
     if (isPolicyAnchor(href, text, attrs.title || '')) {
-      policyLinks.push({ href, text, line: lineAt(source, m.index) });
+      policyLinks.push({ start: m.index, end: anchorRe.lastIndex });
     }
   }
   if (!policyLinks.length) {
@@ -320,7 +399,7 @@ export function analyzeHtml152Fz(html, { target = 'input.html', baseUrl = null }
       category: 'policy',
       title: 'Не найдена публичная ссылка на Политику обработки ПДн',
       article: '152-ФЗ ч. 2 ст. 18.1 · КоАП РФ ч. 3 ст. 13.11',
-      details: 'На странице не обнаружена ссылка на Политику обработки персональных данных.',
+      details: 'В статической разметке страницы не найдена видимая ссылка на Политику обработки персональных данных.',
       fix: 'Опубликуйте страницу /privacy.html с актуальными реквизитами оператора и разместите видимую ссылку в подвале и рядом с формами.',
       line: 1,
     });
@@ -329,6 +408,7 @@ export function analyzeHtml152Fz(html, { target = 'input.html', baseUrl = null }
   // 5. Проверка форм сбора ПДн (вне <script>/<template>/<style>, с form[action], sibling <span>, 156-ФЗ, реальной ссылкой политики)
   const formRe = /<form\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/form>/gi;
   let formIndex = 0;
+  let nextPolicy = 0;
   while ((m = formRe.exec(markupOnly))) {
     const formAttrs = parseAttributes(m[1] || '');
     const formBody = m[2] || '';
@@ -338,7 +418,7 @@ export function analyzeHtml152Fz(html, { target = 'input.html', baseUrl = null }
       checkForeignUrl(formAttrs.action, '<form action>', formLine, { isFormAction: true });
     }
 
-    if ((formAttrs.role || '').toLowerCase() === 'search' || /search/i.test(formAttrs.class || '')) continue;
+    if ((formAttrs.role || '').toLowerCase() === 'search' || /(?:^|[\s_-])search(?:$|[\s_-])/i.test(formAttrs.class || '')) continue;
 
     // Собираем текстовые подписи <label> и ссылки внутри них
     const labelsById = new Map();
@@ -346,13 +426,12 @@ export function analyzeHtml152Fz(html, { target = 'input.html', baseUrl = null }
     for (const lm of formBody.matchAll(/<label\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/label>/gi)) {
       const la = parseAttributes(lm[1] || '');
       const lt = stripTags(lm[2] || '');
-      const hrefs = [...lm[2].matchAll(/<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)]
-        .map(am => am[1] ?? am[2] ?? am[3] ?? '');
+      const hrefs = labelLinks(lm[2]);
       if (la.for) labelsById.set(la.for, { text: lt, hrefs });
       labelBlocks.push({ raw: lm[0], text: lt, hrefs, start: lm.index, end: lm.index + lm[0].length });
     }
 
-    const pdnInputs = [];
+    let hasPdnInput = false;
     const consentCheckboxes = [];
     for (const im of formBody.matchAll(/<(input|textarea)\b((?:[^>"']|"[^"]*"|'[^']*')*)\/?>/gi)) {
       const tag = im[1].toLowerCase();
@@ -366,30 +445,34 @@ export function analyzeHtml152Fz(html, { target = 'input.html', baseUrl = null }
       let siblingText = '';
       let siblingHrefs = [];
       if (!wrapLabel && !extLabel && type === 'checkbox') {
-        // Immediate sibling <span>/<div>/<p> without nested inputs (prevents false positives & sibling leakage)
+        // Берём только ближайшую подпись до следующего поля.
         const after = formBody.slice(im.index + im[0].length, im.index + im[0].length + 600);
         const sib = /^\s*<(span|div|p|small|em|strong)\b[^>]*>([\s\S]*?)<\/\1>/i.exec(after);
-        if (sib && !/<(?:input|textarea|select|form)\b/i.test(sib[2])) {
-          siblingText = stripTags(sib[2]);
-          siblingHrefs = [...sib[2].matchAll(/<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/gi)]
-            .map(am => am[1] ?? am[2] ?? am[3] ?? '');
+        const caption = sib?.[2] ?? /^(?:[^<]|<\/?(?:a|b|i|em|strong)\b[^>]*>)*/i.exec(after)[0];
+        if (!/<(?:input|textarea|select|form|label)\b/i.test(caption)) {
+          siblingText = stripTags(caption);
+          siblingHrefs = labelLinks(caption);
         }
       }
 
-      const labelText = [
+      const caption = [
         extLabel ? extLabel.text : '',
         wrapLabel ? wrapLabel.text : '',
         siblingText,
         ia['aria-label'] || '',
-        ia.name || '',
-        ia.placeholder || '',
-      ].join(' ');
+      ].join(' ').trim();
+      const hints = [ia.name, ia.id, ia.autocomplete, ia.placeholder].join(' ');
+      const labelText = [caption, hints].join(' ');
       const labelHrefs = [...(extLabel?.hrefs || []), ...(wrapLabel?.hrefs || []), ...siblingHrefs];
 
       if (type === 'checkbox') {
-        if (PATTERNS.consentText.test(labelText)) {
-          const bundled = !PATTERNS.bundledNegation.test(labelText) &&
-            (PATTERNS.bundledConsent.test(labelText) || labelHrefs.some(h => PATTERNS.bundledConsentHref.test(h)));
+        // «Согласен с офертой» и «ознакомлен с политикой» сами по себе не указывают на согласие на обработку ПДн.
+        const statement = caption.replace(PATTERNS.policyMention, '').replace(PATTERNS.consentDenial, '');
+        const consentLink = labelHrefs.some(h => PATTERNS.consentReference.test(h));
+        if ((PATTERNS.consentText.test(statement) && (PATTERNS.consentSubject.test(statement) || consentLink)) ||
+            (!caption && PATTERNS.consentReference.test(hints))) {
+          const bundled = PATTERNS.bundledConsent.test(caption.replace(PATTERNS.bundledNegation, '')) ||
+            labelHrefs.some(h => PATTERNS.bundledConsentHref.test(h));
           consentCheckboxes.push({
             checked: Object.hasOwn(ia, 'checked'),
             required: Object.hasOwn(ia, 'required') || ia['aria-required'] === 'true',
@@ -403,23 +486,16 @@ export function analyzeHtml152Fz(html, { target = 'input.html', baseUrl = null }
         if (!['email', 'tel'].includes(type)) continue;
       }
       if (['email', 'tel'].includes(type) || PATTERNS.pdnHint.test(labelText)) {
-        pdnInputs.push(ia.name || type);
+        hasPdnInput = true;
       }
     }
 
-    if (!pdnInputs.length) continue;
+    if (!hasPdnInput) continue;
     formIndex++;
 
-    // Требуем реальную ссылку <a> на Политику ПДн (а не /about + случайное слово в тексте формы!)
-    let hasFormPolicy = false;
-    for (const am of formBody.matchAll(/<a\b((?:[^>"']|"[^"]*"|'[^']*')*)>([\s\S]*?)<\/a>/gi)) {
-      const aa = parseAttributes(am[1] || '');
-      const at = stripTags(am[2] || '');
-      if (isPolicyAnchor(aa.href || '', at, aa.title || '')) {
-        hasFormPolicy = true;
-        break;
-      }
-    }
+    while (policyLinks[nextPolicy]?.end <= m.index) nextPolicy++;
+    const hasFormPolicy = hasNearbyPolicy(markupOnly, m.index, formRe.lastIndex,
+      policyLinks[nextPolicy - 1], policyLinks[nextPolicy]);
 
     if (!consentCheckboxes.length) {
       findings.push({
@@ -427,9 +503,9 @@ export function analyzeHtml152Fz(html, { target = 'input.html', baseUrl = null }
         severity: 'critical',
         category: 'forms',
         title: `Форма #${formIndex}: не найден отдельный чекбокс согласия на обработку ПДн`,
-        article: '152-ФЗ ч. 1 ст. 9 · КоАП РФ ч. 1 / ч. 2 ст. 13.11',
-        details: `Форма собирает контактные данные (${pdnInputs.slice(0, 3).join(', ')}), но не содержит чекбокса согласия с привязкой к Политике ПДн.`,
-        fix: 'Добавьте пустой обязательный чекбокс <input type="checkbox" required> с отдельным текстом согласия (/consent-pdn.html) и ссылкой на Политику обработки ПДн.',
+        article: '152-ФЗ ст. 6, ч. 1 ст. 9 (в ред. 156-ФЗ с 01.09.2025) · КоАП РФ ст. 13.11',
+        details: 'Найдено поле для персональных данных. По разметке не удалось подтвердить отдельное согласие. У обработки может быть другое правовое основание.',
+        fix: 'Уточните основание обработки. Если требуется согласие, оформите его отдельно, например с помощью изначально пустого чекбокса <input type="checkbox" required> и ссылки на текст согласия.',
         line: formLine,
       });
     } else {
@@ -453,7 +529,7 @@ export function analyzeHtml152Fz(html, { target = 'input.html', baseUrl = null }
           title: `Форма #${formIndex}: чекбокс согласия не помечен как обязательный`,
           article: '152-ФЗ ч. 1 ст. 9 · КоАП РФ ч. 1 ст. 13.11',
           details: 'У чекбокса согласия отсутствует атрибут required / aria-required="true".',
-          fix: 'Добавьте атрибут required на чекбокс согласия и проверяйте согласие на сервере до записи заявки.',
+          fix: 'Если для этой обработки необходимо согласие, добавьте required и проверяйте выбор на сервере до записи заявки.',
           line: formLine,
         });
       }
@@ -462,10 +538,10 @@ export function analyzeHtml152Fz(html, { target = 'input.html', baseUrl = null }
           ruleId: 'form-bundled-consent',
           severity: 'high',
           category: 'forms',
-          title: `Форма #${formIndex}: согласие на ПДн объединено в один чекбокс с офертой, условиями или рекламой (156-ФЗ)`,
-          article: '152-ФЗ ч. 1 ст. 9 (в ред. 156-ФЗ с 01.09.2025), ст. 18 38-ФЗ · КоАП РФ ч. 1 ст. 13.11',
-          details: 'Один чекбокс совмещает согласие на обработку ПДн с офертой, пользовательским соглашением или рекламной рассылкой.',
-          fix: 'Вынесите согласие на обработку ПДн в отдельный чекбокс и отдельный документ (/consent-pdn.html).',
+          title: `Форма #${formIndex}: возможно, согласие на обработку ПДн объединено с другими условиями (156-ФЗ)`,
+          article: '152-ФЗ ч. 1 ст. 9 (в ред. 156-ФЗ с 01.09.2025) · КоАП РФ ст. 13.11',
+          details: 'В подписи к одному чекбоксу найдены признаки согласия на обработку ПДн и принятия оферты, условий или рассылки.',
+          fix: 'Проверьте текст и порядок оформления согласия. Отделите его от оферты и других документов, например с помощью самостоятельного чекбокса и отдельного текста согласия.',
           line: formLine,
         });
       }
@@ -476,10 +552,10 @@ export function analyzeHtml152Fz(html, { target = 'input.html', baseUrl = null }
         ruleId: 'form-missing-policy-link',
         severity: 'high',
         category: 'forms',
-        title: `Форма #${formIndex}: рядом с формой нет ссылки на Политику ПДн`,
+        title: `Форма #${formIndex}: рядом с формой не найдена видимая ссылка на Политику ПДн`,
         article: '152-ФЗ ч. 2 ст. 18.1 · КоАП РФ ч. 3 ст. 13.11',
-        details: 'Внутри формы сбора ПДн не найдена ссылка на Политику обработки персональных данных.',
-        fix: 'Разместите ссылку на Политику обработки ПДн прямо в подписи к чекбоксу согласия.',
+        details: 'В статической разметке формы и соседней подписи не найдена видимая ссылка на Политику. Близость ссылки к форме служит ориентиром для проверки доступности документа.',
+        fix: 'Проверьте доступность Политики на странице сбора ПДн. Разместите понятную ссылку, например рядом с кнопкой отправки.',
         line: formLine,
       });
     }

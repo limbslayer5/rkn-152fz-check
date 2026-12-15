@@ -5,6 +5,21 @@ export const DISCLAIMER =
 
 export const SEVERITY_RANK = { critical: 4, high: 3, medium: 2, low: 1 };
 
+const CHAT_PROVIDERS = {
+  'intercom.io': 'Intercom',
+  'intercomcdn.com': 'Intercom',
+  'intercom.com': 'Intercom',
+  'zendesk.com': 'Zendesk',
+  'zdassets.com': 'Zendesk',
+  'zopim.com': 'Zendesk',
+  'hubspot.com': 'HubSpot',
+  'hubspot.net': 'HubSpot',
+  'hs-scripts.com': 'HubSpot',
+  'hs-messages.com': 'HubSpot',
+  'usemessages.com': 'HubSpot',
+  'tawk.to': 'Tawk.to',
+};
+
 export const FOREIGN_SERVICES = [
   {
     id: 'foreign-analytics-ga',
@@ -41,11 +56,19 @@ export const FOREIGN_SERVICES = [
     category: 'captcha',
     service: 'Зарубежная капча (reCAPTCHA / Turnstile / hCaptcha)',
     severity: 'critical',
-    hosts: ['recaptcha.net', 'challenges.cloudflare.com', 'hcaptcha.com'],
-    urlPatterns: [/(?:^|\.)google\.com\/recaptcha\b/i, /(?:^|\.)gstatic\.com\/recaptcha\b/i],
-    article: '152-ФЗ ст. 12, ч. 5 ст. 18 · КоАП РФ ч. 1 / ч. 8 ст. 13.11',
-    details: 'Зарубежный виджет капчи передаёт технические и поведенческие сигналы браузера за пределы РФ.',
-    fix: 'Замените виджет на Яндекс SmartCaptcha (серверы в РФ) или серверную защиту форм (honeypot и rate limit).',
+    markers: {
+      'h-captcha': 'hCaptcha',
+      'cf-turnstile': 'Cloudflare Turnstile',
+      'g-recaptcha': 'Google reCAPTCHA',
+    },
+    hosts: ['recaptcha.net', 'recaptcha.google.com', 'recaptchaenterprise.googleapis.com', 'hcaptcha.com'],
+    urlPatterns: [
+      /^(?:[\w-]+\.)*(?:google|gstatic)\.com\/recaptcha(?:\/|$)/i,
+      /^challenges\.cloudflare\.com\/(?:cdn-cgi\/challenge-platform\/[^?#]*\/)?turnstile(?:\/|$)/i,
+    ],
+    article: '152-ФЗ ст. 12, ч. 5 ст. 18 · КоАП РФ ст. 13.11 (с учётом 420-ФЗ)',
+    details: 'Найден адрес зарубежной капчи. При загрузке виджета поставщик может получать IP-адрес и сведения о браузере.',
+    fix: 'Проверьте сетевые запросы капчи, состав данных и место обработки. При необходимости замените виджет серверной защитой формы.',
   },
   {
     id: 'foreign-video-embed',
@@ -157,17 +180,18 @@ export const FOREIGN_SERVICES = [
   {
     id: 'foreign-crm-widget',
     category: 'widget',
-    service: 'Зарубежный чат, виджет или аналитика (Elfsight / Calendly / Zendesk / LiveChat / Intercom)',
+    service: 'Зарубежный чат, виджет или аналитика (Elfsight / Calendly / Zendesk / LiveChat / Intercom / HubSpot / Tawk.to)',
     severity: 'high',
     hosts: [
-      'elfsight.com', 'calendly.com', 'zendesk.com', 'zdassets.com', 'livechatinc.com',
+      ...Object.keys(CHAT_PROVIDERS),
+      'elfsight.com', 'calendly.com', 'livechatinc.com',
       'amplitude.com', 'mixpanel.com', 'segment.io', 'segment.com',
-      'intercom.io', 'crisp.chat', 'tawk.to', 'hs-scripts.com',
+      'crisp.chat',
       'analytics.tiktok.com', 'snap.licdn.com', 'px.ads.linkedin.com',
     ],
-    article: '152-ФЗ ст. 12, ч. 5 ст. 18 · КоАП РФ ч. 1 / ч. 8 ст. 13.11',
-    details: 'Обнаружено подключение зарубежного виджета чата, онлайн-записи или продуктовой аналитики.',
-    fix: 'Отключите зарубежный виджет либо замените его российским решением с серверами в РФ.',
+    article: '152-ФЗ ст. 12, ч. 5 ст. 18 · КоАП РФ ст. 13.11 (с учётом 420-ФЗ)',
+    details: 'Найден адрес поставщика зарубежного виджета или аналитики. В зависимости от настроек ему могут быть доступны идентификаторы посетителя и сообщения чата.',
+    fix: 'Проверьте сетевые запросы, получателей сообщений и расположение баз данных. При необходимости ограничьте загрузку виджета или замените его.',
   },
 ];
 
@@ -179,20 +203,25 @@ const FOREIGN_FORM_ACTION_HOSTS = [
 export function matchForeignService(rawUrl) {
   let parsed;
   try {
-    parsed = new URL(rawUrl);
+    parsed = new URL(String(rawUrl).startsWith('//') ? 'https:' + rawUrl : rawUrl);
   } catch {
     return null;
   }
   if (!['http:', 'https:'].includes(parsed.protocol)) return null;
-  const host = parsed.hostname.toLowerCase();
+  const host = parsed.hostname.toLowerCase().replace(/\.$/, '');
   const hostAndPath = host + parsed.pathname.toLowerCase();
   for (const rule of FOREIGN_SERVICES) {
-    if (rule.hosts?.some(domain => host === domain || host.endsWith('.' + domain))) {
-      return { ...rule, host, cleanUrl: parsed.origin + parsed.pathname };
+    const domain = rule.hosts?.find(d => host === d || host.endsWith('.' + d));
+    if (!domain && !rule.urlPatterns?.some(pattern => pattern.test(hostAndPath))) continue;
+    let service = rule.service;
+    if (rule.id === 'foreign-crm-widget' && CHAT_PROVIDERS[domain]) service = CHAT_PROVIDERS[domain];
+    if (rule.id === 'foreign-captcha') {
+      service = domain === 'hcaptcha.com' ? rule.markers['h-captcha']
+        : host === 'challenges.cloudflare.com' ? rule.markers['cf-turnstile'] : rule.markers['g-recaptcha'];
     }
-    if (rule.urlPatterns?.some(pattern => pattern.test(hostAndPath))) {
-      return { ...rule, host, cleanUrl: parsed.origin + parsed.pathname };
-    }
+    // Пути скриптов чата нередко содержат идентификатор аккаунта.
+    const cleanUrl = ['widget', 'captcha'].includes(rule.category) ? parsed.origin : parsed.origin + parsed.pathname;
+    return { ...rule, service, host, cleanUrl };
   }
   return null;
 }
@@ -234,14 +263,18 @@ export function matchForeignFormAction(rawAction, baseUrl = null) {
 }
 
 export const PATTERNS = {
-  policyText: /(политик[\p{L}]*[^.!?\n]{0,40}(персональн|конфиденц|пдн)|обработк[\p{L}]*\s+персональн|персональных\s+данных|конфиденциальност|privacy\s*policy|personal\s*data)/iu,
+  policyText: /(политик\p{L}*[^.!?\n]{0,50}(персональн|конфиденц|пдн)|конфиденциальност|privacy\s*policy|personal\s*data\s*policy)/iu,
   policyHref: /(privacy|policy|politika|konfid|personal[-_]?data|obrabotk[-_]?pdn|obrabotk[-_]?personal|(?<!consent[-_])(?<!soglasie[-_])\bpdn\b)/i,
-  nonPolicyHref: /(polzovatelsk|user[-_]?agreement|terms[-_]?of|oferta|public[-_]?offer|consent[-_]?pdn|soglasie[-_]?pdn)/i,
-  nonPolicyText: /^(?:пользовательское\s+соглашение|публичная\s+оферта|оферта|условия\s+использования|согласие\s+на\s+обработку(?:\s+персональных\s+данных|\s+пдн)?)$/iu,
-  consentText: /(соглас|даю\s+соглас|подтверждаю|ознакомлен|персональн|152[\s-]?фз|политик|конфиденц|обработк|consent|privacy|policy|agree)/iu,
-  bundledConsent: /(?:оферт|пользовательск[\p{L}]*\s+соглашени|услови[\p{L}]*\s+(?:использовани|сервис|оферт|договор)|правил[\p{L}]*\s+(?:сайта|сервиса|продаж)|реклам[\p{L}]*|маркетинг[\p{L}]*|рассылк[\p{L}]*|новостн[\p{L}]*\s+рассыл|terms\s+of\s+(?:use|service))/iu,
-  bundledConsentHref: /(polzovatelsk|user[-_]?agreement|terms|oferta|offer|ads|reklama|marketing)/i,
-  bundledNegation: /(?:не\s+(?:является|распространяется|даёт|включает)[^.!?\n]{0,40}(?:реклам|рассылк|оферт)|без\s+(?:реклам|рассыл))/iu,
+  nonPolicyHref: /(polzovatelsk|user[-_]?agreement|terms[-_]?of|oferta|public[-_]?offer|consent|soglasie|cookies?[-_]?policy)/i,
+  nonPolicyText: /(?:пользовательское\s+соглашение|публичная\s+оферта|оферта|условия\s+использования|согласи[ея]\s+на\s+обработку|политик\p{L}*[^.]{0,30}cookie)/iu,
+  consentText: /(?:согласи[еяю]|соглас(?:ен|на|ны)|соглашаюсь|разрешаю|(?:^|[^a-z])(?:consent|agree)(?![a-z]))/iu,
+  policyMention: /(?:политик\p{L}*\s+(?:в\s+отношении\s+)?(?:обработк\p{L}*\s+)?(?:персональн\p{L}*\s+данн\p{L}*|пдн|данн\p{L}*)|personal\s+data\s+policy)/giu,
+  consentDenial: /(?:^|\s)не\s+(?:даю\s+)?(?:согласи[еяю]|соглас(?:ен|на|ны)|соглашаюсь|разрешаю)/giu,
+  consentSubject: /(?:пдн|персональн\p{L}*\s+данн|обработк\p{L}*\s+(?:моих\s+)?данн|personal[\s_-]*data|data[\s_-]*processing|152[\s-]?фз)/iu,
+  consentReference: /(?:consent|soglasie)[-_/]?(?:pdn|personal|obrabotk|na[-_]obrabotk)|(?:pdn|personal[-_]?data)[-_]?consent/i,
+  bundledConsent: /(?:оферт|пользовательск\p{L}*\s+соглашени|услови\p{L}*\s+(?:использовани|сервис|оферт|договор|продаж|покупк|заказ)|правил\p{L}*\s+(?:сайта|сервиса|продаж)|реклам|маркетинг|рассылк|terms\s+(?:of\s+(?:use|service)|(?:and|&)\s+conditions))/iu,
+  bundledConsentHref: /(?:^|[/.#_-])(?:polzovatelsk\w*|user[-_]?agreement|terms|oferta|offer|ads|reklama|marketing)(?:[/.?#_-]|$)/i,
+  bundledNegation: /(?:не\s+(?:является|распространяется|даёт|включает)[^.!?\n]{0,40}?(?:реклам|рассылк|оферт)|без\s+(?:реклам|рассыл))\p{L}*(?:\s+рассылк\p{L}*)?/iu,
   searchHint: /(^|[\s_-])(search|query|find|поиск|искать|найти|promo|coupon|промокод|купон|qty|quantity|count|sum|amount|price|calc|калькулятор|filter|sort|captcha)([\s_-]|$)|^[qs]$/iu,
   pdnHint: /(email|e-mail|mail|почт|tel|phone|телефон|моб|name|имя|фио|фамил|contact|контакт|client|клиент|заявк|сообщ|коммент|вопрос|обратн|звон|город|компан|инн|организац|сайт|url|telegram|whatsapp)/iu,
   cookieNotice: /(файл[\p{L}]*\s+cookie|cookie-файл|куки-файл|использу[\p{L}]*[^.!?\n]{0,35}(cookie|куки)|не\s+использу[\p{L}]*[^.!?\n]{0,40}(cookie|куки)|метрическ[\p{L}]*\s+(программ|сервис|данных)|продолжая\s+(использовать|пользоваться|работу)[^.!?\n]{0,60}(cookie|куки)|соглас[\p{L}]*[^.!?\n]{0,50}(cookie|куки)|принять\s+(cookie|куки)|настройки\s+(cookie|куки))/iu,

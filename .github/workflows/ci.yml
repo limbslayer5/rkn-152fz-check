@@ -37,7 +37,8 @@ jobs:
               <form method="post" action="/lead">
                 <label for="email">Почта</label>
                 <input id="email" name="email" type="email" required>
-                <label><input type="checkbox" name="consent" required> Согласие по <a href="/privacy.html">Политике ПДн</a></label>
+                <label><input type="checkbox" name="consent" required> Даю согласие на обработку ПДн (<a href="/consent-pdn.html">текст согласия</a>)</label>
+                <p><a href="/privacy.html">Политика обработки ПДн</a></p>
                 <button type="submit">Отправить</button>
               </form>
             </main>
@@ -45,16 +46,16 @@ jobs:
           </body>
           </html>
           EOF
-      - name: Запустить rkn-152fz-check Action
+      - name: Запустить rkn-152fz-check Action (SARIF)
         id: scan
         uses: ./
         with:
           file: ${{ runner.temp }}/clean.html
           fail-on: low
-          format: markdown
-          report-file: ${{ runner.temp }}/report.md
-      - name: Проверить выходы Action
+          format: sarif
+          report-file: ${{ runner.temp }}/report.sarif
+      - name: Проверить выходы Action и SARIF 2.1.0
         run: |
           test "${{ steps.scan.outputs.passed }}" = "true"
           test "${{ steps.scan.outputs.findings-count }}" = "0"
-          test -s "${{ runner.temp }}/report.md"
+          node -e "const fs = require('node:fs'); const s = JSON.parse(fs.readFileSync(process.argv[1], 'utf8')); if (s.version !== '2.1.0') process.exit(1);" "${{ runner.temp }}/report.sarif"

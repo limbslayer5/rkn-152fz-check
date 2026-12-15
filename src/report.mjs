@@ -1,6 +1,10 @@
 import { readFileSync } from 'node:fs';
-import { DISCLAIMER, FOREIGN_SERVICES } from './rules.mjs';
-import { htmlText, markdownText, reportDocument, targetLabel } from './print.mjs';
+import { DISCLAIMER, FOREIGN_SERVICES, shouldFail } from './rules.mjs';
+import {
+  htmlText, markdownText, normalizeArtifactUri, reportDocument, tableCell, targetLabel, topFindings, validateResult,
+} from './print.mjs';
+
+export { normalizeArtifactUri };
 
 const pkg = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 export const TOOL_VERSION = pkg.version || '1.0.1';
@@ -114,49 +118,113 @@ function sarifLevel(severity) {
   return 'note';
 }
 
-export function formatSarif(results, { whiteLabel = false } = {}) {
-  const ruleMap = new Map();
-  for (const svc of FOREIGN_SERVICES) {
-    if (!ruleMap.has(svc.id)) {
-      ruleMap.set(svc.id, {
-        id: svc.id,
-        shortDescription: { text: svc.service },
-        fullDescription: { text: `${svc.details} (${svc.article})` },
-        help: { text: svc.fix },
-        defaultConfiguration: { level: sarifLevel(svc.severity) },
-      });
+const CONSENT = `<label>
+  <input type="checkbox" name="pdn_consent" required>
+  Даю согласие на обработку персональных данных
+</label>
+<a href="/consent-pdn.html">Текст согласия</a>
+<a href="/privacy.html">Политика обработки персональных данных</a>`;
+
+// Примеры не копируют содержимое формы, адреса с параметрами или значения полей.
+function fixExample(f) {
+  if (f.ruleId.startsWith('form-') && f.ruleId.endsWith('-consent')) return CONSENT;
+  if (f.ruleId === 'form-consent-not-required') return CONSENT;
+  if (f.ruleId === 'form-missing-policy-link' || f.ruleId === 'missing-privacy-policy') {
+    return '<a href="/privacy.html">Политика обработки персональных данных</a>';
+  }
+  if (f.ruleId === 'foreign-form') return '<form method="post" action="/requests">';
+  if (f.ruleId === 'foreign-captcha') {
+    return '<input type="text" name="website_check" hidden tabindex="-1" autocomplete="off">';
+  }
+  if (f.ruleId === 'foreign-crm-widget') return '<a href="/contacts/">Написать в поддержку</a>';
+  return '';
+}
+
+// Для трекеров показываем удаляемое подключение без идентификаторов клиента.
+const LOADERS = {
+  'foreign-analytics-ga': 'www.google-analytics.com/analytics.js',
+  'foreign-gtm': 'www.googletagmanager.com/gtm.js',
+  'foreign-ads-google': 'www.googleadservices.com/pagead/conversion.js',
+  'foreign-meta-pixel': 'connect.facebook.net/en_US/fbevents.js',
+  'foreign-session-replay': 'static.hotjar.com/c/hotjar.js',
+};
+
+export function formatPrComment(results, { whiteLabel = false, failOn, baseDir } = {}) {
+  const top = topFindings(results, Object.keys(LEVELS), baseDir);
+  const summary = summarizeResults(results);
+  if (!summary.targets) return '## Проверка 152-ФЗ · `⚪ НЕТ ФАЙЛОВ И СТРАНИЦ`';
+  const badge = shouldFail(results, failOn) ? '❌ FAIL' : '✅ PASS';
+  const lines = [
+    `## Проверка 152-ФЗ · \`${badge}\``,
+    `Проверено страниц и файлов: ${summary.targets} · Замечаний: ${summary.total} · Критических: ${summary.critical}`,
+  ];
+  if (!top.length) return lines.join('\n\n');
+  lines.push('', '| Риск | Правило | Всего | Первый пример |', '|---|---|---:|---|');
+  for (const { target, finding: f, count } of top) {
+    lines.push(`| ${LEVELS[f.severity]} | ${tableCell(f.ruleId)} | ${count} | ${tableCell(target)}:${f.line} |`);
+  }
+  const first = top[0].finding;
+  lines.push('', `**${tableCell(first.title)}**`, '', markdownText(first.fix));
+  const example = fixExample(first);
+  if (Object.hasOwn(LOADERS, first.ruleId)) {
+    const loader = first.ruleId === 'foreign-session-replay' && first.title.includes('clarity.ms')
+      ? 'www.clarity.ms/tag/' : LOADERS[first.ruleId];
+    lines.push('', 'Удалите загрузчик и связанный код инициализации. Пример без параметров проекта.',
+      '```diff', `- <script src="https://${loader}"></script>`, '```');
+  } else if (example) {
+    lines.push('', 'Пример для первой строки таблицы. Проверьте адреса и обработку на сервере.', '```html', example, '```');
+    if (first.ruleId === 'foreign-captcha') {
+      lines.push('Удалите внешний виджет. На сервере отклоняйте заявки с заполненным website_check и ограничьте частоту отправки.');
     }
   }
+  if (!whiteLabel) lines.push('', `[Получить полный Фикс-пак с готовыми правками](${PRICING})`);
+  return lines.join('\n');
+}
+
+const LAW = 'https://www.consultant.ru/document/cons_doc_LAW_61801/';
+
+function ruleDescriptor(f) {
+  const service = FOREIGN_SERVICES.find(s => s.id === f.ruleId);
+  let helpUri = LAW;
+  if (f.ruleId.includes('policy')) helpUri += 'eeeebe22bf738fd65bb66b95cc278911ae2525ee/';
+  else if (f.ruleId.includes('consent')) helpUri += '6c94959bc017ac80140621762d2ac59f6006b08c/';
+  else if (service) helpUri += 'e4ebbe1780de623c7cf32a59ca82a7bb523a25dd/';
+  const title = service?.service || f.title.replace(/^Форма #\d+: /, '');
+  return {
+    id: f.ruleId,
+    shortDescription: { text: title },
+    fullDescription: { text: `${service?.details || title} (${f.article})` },
+    help: { text: service?.fix || f.fix },
+    helpUri,
+    defaultConfiguration: { level: sarifLevel(service?.severity || f.severity) },
+  };
+}
+
+export function formatSarif(results, { whiteLabel = false, baseDir } = {}) {
+  if (!Array.isArray(results)) throw new TypeError('Ожидается массив результатов проверки.');
+  const indices = new Map();
+  const rules = [];
   const sarifResults = [];
-  for (const r of results) {
-    const uri = String(r.target || '').replaceAll('\\', '/');
-    for (const f of r.findings) {
-      if (!ruleMap.has(f.ruleId)) {
-        ruleMap.set(f.ruleId, {
-          id: f.ruleId,
-          shortDescription: { text: f.title },
-          fullDescription: { text: `${f.details} (${f.article})` },
-          help: { text: f.fix },
-          defaultConfiguration: { level: sarifLevel(f.severity) },
-        });
+  for (const result of results) {
+    validateResult(result, Object.keys(LEVELS));
+    const uri = normalizeArtifactUri(result.target, baseDir);
+    for (const f of result.findings) {
+      if (!indices.has(f.ruleId)) {
+        indices.set(f.ruleId, rules.length);
+        rules.push(ruleDescriptor(f));
       }
       sarifResults.push({
         ruleId: f.ruleId,
+        ruleIndex: indices.get(f.ruleId),
         level: sarifLevel(f.severity),
-        message: { text: `${f.title}. ${f.details} ${f.fix}` },
-        locations: [
-          {
-            physicalLocation: {
-              artifactLocation: { uri },
-              region: { startLine: Math.max(1, Number(f.line) || 1) },
-            },
+        message: { text: `${f.title}. ${f.fix}` },
+        locations: [{
+          physicalLocation: {
+            artifactLocation: { uri },
+            region: { startLine: f.line },
           },
-        ],
-        properties: {
-          severity: f.severity,
-          category: f.category,
-          article: f.article,
-        },
+        }],
+        properties: { severity: f.severity, category: f.category, article: f.article },
       });
     }
   }
@@ -171,7 +239,7 @@ export function formatSarif(results, { whiteLabel = false } = {}) {
             name: 'rkn-152fz-check',
             version: TOOL_VERSION,
             ...(whiteLabel ? {} : { informationUri: SITE_URL }),
-            rules: [...ruleMap.values()],
+            rules,
           },
         },
         results: sarifResults,
@@ -196,9 +264,10 @@ export function formatReport(results, format = 'text', options = {}) {
       ...(options.whiteLabel ? {} : { webScanner: SITE_URL, telegramBot: BOT_URL }),
     }, null, 2);
   }
+  if (fmt === 'pr-comment') return formatPrComment(results, options);
   if (fmt === 'html') return formatHtml(results, options);
   if (fmt === 'sarif') return formatSarif(results, options);
   if (fmt === 'markdown' || fmt === 'md' || fmt === 'summary') return formatMarkdown(results, options);
   if (fmt === 'text') return formatText(results, options);
-  throw new Error(`Неподдерживаемый формат "${format}". Допустимо: text, json, markdown, summary, html, sarif.`);
+  throw new Error(`Неподдерживаемый формат "${format}". Допустимо: text, json, markdown, md, summary, html, pr-comment, sarif.`);
 }
